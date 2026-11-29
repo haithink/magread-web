@@ -33,7 +33,7 @@ def main():
                 page.get_by_role('button', name='＋ 添加刊物').click()
                 files = page.request.get(url + '/api/local-library').json()['files']
                 item = next(f for f in files if f['name'] == name + '.epub')
-                page.get_by_label('服务器目录中的刊物').select_option(item['id'])
+                page.get_by_role('checkbox', name=item['name'], exact=True).check()
                 page.get_by_role('button', name='直接导入，不复制', exact=True).click()
                 page.wait_for_url('**/#/book/' + name, timeout=30000)
                 expect(page.get_by_role('heading', name=name, exact=True, level=1)).to_be_visible()
@@ -41,10 +41,18 @@ def main():
                 assert not (fixture.root / 'books' / (name + '.epub')).exists()
                 page.get_by_role('link', name='书库', exact=True).click()
                 page.get_by_role('button', name='＋ 添加刊物').click()
-                expect(page.get_by_label('服务器目录中的刊物').locator('option', has_text=name + '.epub')).to_have_count(0)
+                expect(page.get_by_label('选择刊物')).to_be_visible()
+                expect(page.get_by_role('checkbox', name=name + '.epub', exact=True)).to_have_count(0)
                 if not mobile:
-                    page.get_by_label('选择刊物').set_input_files(str(fixture.sources / 'UploadedIssue.epub'))
-                    page.get_by_role('button', name='上传并加入书库', exact=True).click()
+                    source = fixture.sources / 'UploadedIssue.epub'
+                    page.get_by_label('选择刊物').set_input_files({
+                        'name': source.name, 'mimeType': 'application/epub+zip',
+                        'buffer': source.read_bytes(),
+                    })
+                    assert page.get_by_label('选择刊物').evaluate('input => input.files.length') == 1
+                    with page.expect_response(lambda r: r.url == url + '/api/books' and r.request.method == 'POST') as uploaded:
+                        page.get_by_role('button', name='上传并加入书库', exact=True).click()
+                    assert uploaded.value.status == 202, uploaded.value.text()
                     page.wait_for_url('**/#/book/UploadedIssue', timeout=30000)
                     assert store.get_book('UploadedIssue')['path'] == str((fixture.sources / 'UploadedIssue.epub').resolve())
                     assert not (fixture.root / 'books/UploadedIssue.epub').exists()

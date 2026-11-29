@@ -484,7 +484,9 @@ function showLogin() {
 function displayJobBar() {
   $('#jobbar').hidden=state.activeJobs.size===0;
   if(state.activeJobs.size) $('#job-status').textContent=[...state.activeJobs.values()].map(j=>j.status).join(' · ');
+  $('#import-status-button').hidden=!state.importBatch?.running;
 }
+$('#jobbar').append(el('button',{id:'import-status-button',type:'button',hidden:true,onclick:()=>showImportBatch(state.importBatch)},'查看导入进度'));
 async function runJob(path, data={}, onDone, onUpdate, onFailure) {
   const settled=path.endsWith('/generate-vocab')?pauseVocabularyGeneration(path):()=>{};
   try {
@@ -641,7 +643,109 @@ async function podcastSheet() {
   }
 }
 
+function showImportBatch(batch) {
+  if(!batch)return;
+  const summary=el('p',{class:'import-batch-summary',role:'status'});
+  const progress=el('progress',{max:batch.rows.length,value:0,'aria-label':'批量导入进度'});
+  const note=el('p',{class:'muted import-batch-note'});
+  const list=el('div',{class:'import-result-list'});
+  const content=el('section',{class:'form-stack import-batch'},summary,progress,note,list,
+    button('返回书库',action(async()=>{closeSheet();if(location.hash==='#/library'||!location.hash)await route({refresh:true});else location.hash='#/library';})));
+  const labels={pending:'等待中',running:'处理中',added:'已导入',skipped:'已跳过',failed:'失败'};
+  const elements=batch.rows.map(row=>{
+    const status=el('span',{class:'import-result-state'}),error=el('small',{class:'error',hidden:true});
+    const node=el('div',{class:'import-result'},el('div',{},el('strong',{},row.name),error),status);
+    list.append(node);return {node,status,error};
+  });
+  batch.render=()=>{
+    const counts={added:0,skipped:0,failed:0};
+    batch.rows.forEach((row,index)=>{
+      if(row.status in counts)counts[row.status]++;
+      const ui=elements[index];ui.status.textContent=labels[row.status];ui.node.dataset.status=row.status;
+      ui.error.hidden=!row.error;ui.error.textContent=row.error||'';
+    });
+    const completed=counts.added+counts.skipped+counts.failed;
+    progress.value=completed;
+    summary.textContent=`${batch.running?'正在导入':'导入完成'} · ${completed}/${batch.rows.length} 本 · 成功 ${counts.added} · 跳过 ${counts.skipped} · 失败 ${counts.failed}`;
+    note.textContent=batch.running?(batch.kind==='upload'?'上传期间请保持此页面开启；可关闭本窗口继续浏览。':'任务在服务器后台执行，可关闭本窗口继续浏览。'):'失败详情见下方清单；已成功导入的刊物不会重复添加。';
+  };
+  showSheet('批量导入',content);batch.render();
+}
+function updateImportBatch(batch,status) {
+  batch.render?.();
+  if(batch.running)state.activeJobs.set('publication-import-batch',{status});
+  else state.activeJobs.delete('publication-import-batch');
+  displayJobBar();
+}
+async function finishImportBatch(batch) {
+  batch.running=false;updateImportBatch(batch,'');
+  const count=status=>batch.rows.filter(row=>row.status===status).length;
+  await staleReadingCache().catch(()=>{});
+  if(!$('#sheet').open&&(location.hash==='#/library'||!location.hash))await route({refresh:true});
+  toast(`导入完成：成功 ${count('added')}，跳过 ${count('skipped')}，失败 ${count('failed')}`);
+}
+function followLocalBatch(jobId,files) {
+  const batch={kind:'local',running:true,rows:files.map(item=>({...item,fileId:item.id,status:'pending'}))};
+  state.importBatch=batch;showImportBatch(batch);updateImportBatch(batch,'准备批量导入');
+  const poll=async()=>{
+    if(!state.csrf){setTimeout(poll,3000);return;}
+    try{
+      const job=await api('/jobs/'+jobId),result=job.result||job.importProgress;
+      if(result){
+        const rows=new Map(result.items.map(row=>[row.fileId,row]));
+        for(const row of batch.rows){if(rows.has(row.fileId))Object.assign(row,rows.get(row.fileId));else row.status='pending';}
+        if(job.state==='running'){const next=batch.rows.find(row=>row.status==='pending');if(next)next.status='running';}
+      }
+      if(['done','error','stopped'].includes(job.state)){
+        for(const row of batch.rows)if(['pending','running'].includes(row.status)){row.status='failed';row.error=job.error||'任务未完成';}
+        await finishImportBatch(batch);return;
+      }
+      updateImportBatch(batch,job.status);setTimeout(poll,700);
+    }catch(error){
+      if([400,403,404].includes(error.status)){
+        for(const row of batch.rows)if(['pending','running'].includes(row.status)){row.status='failed';row.error='任务记录不可用，请在书库核对导入结果';}
+        await finishImportBatch(batch);return;
+      }
+      // A transient loss of connectivity must not report a running server job as failed.
+      updateImportBatch(batch,'连接中断，正在重新查询导入进度');setTimeout(poll,3000);
+    }
+  };poll();
+}
+async function uploadBatch(files) {
+  const batch={kind:'upload',running:true,rows:files.map(file=>({name:file.name,status:'pending'}))};
+  state.importBatch=batch;showImportBatch(batch);
+  for(let index=0;index<files.length;index++){
+    if(!state.csrf){for(const row of batch.rows.slice(index))Object.assign(row,{status:'failed',error:'已退出登录，文件尚未上传'});break;}
+    const file=files[index],row=batch.rows[index];
+    row.status='running';updateImportBatch(batch,`正在上传 ${index+1}/${files.length} · ${file.name}`);
+    try{
+      const quota=await api('/upload-quota');
+      if(!/\.(epub|pdf)$/i.test(file.name))throw new Error('仅支持 EPUB 和 PDF');
+      if(file.size>quota.fileBytes)throw new Error('单个文件不得超过 50 MB');
+      if(file.size>quota.remainingBytes)throw new Error('今日上传额度不足，每日累计最多 500 MB');
+      const body=new FormData();body.append('file',file);
+      const {jobId}=await api('/books',{method:'POST',form:body,uploadSize:file.size});
+      let job;
+      for(;;){
+        try{job=await api('/jobs/'+jobId);}
+        catch(error){
+          if(error.status===401||error.status===404)throw error;
+          updateImportBatch(batch,`连接中断，正在查询 ${file.name} 的导入结果`);
+          await new Promise(resolve=>setTimeout(resolve,3000));continue;
+        }
+        updateImportBatch(batch,`${index+1}/${files.length} · ${file.name} · ${job.status}`);
+        if(!['queued','running'].includes(job.state))break;
+        await new Promise(resolve=>setTimeout(resolve,700));
+      }
+      if(job.state!=='done')throw new Error(job.error||'刊物处理失败');
+      Object.assign(row,job.result,{status:'added'});
+    }catch(error){row.status=error.status===409?'skipped':'failed';row.error=error.message;}
+    updateImportBatch(batch,`已处理 ${index+1}/${files.length} 本`);
+  }
+  await finishImportBatch(batch);
+}
 async function uploadSheet() {
+  if(state.importBatch?.running){showImportBatch(state.importBatch);return;}
   let quota,local;
   try {[quota,local]=await Promise.all([api('/upload-quota'),api('/local-library')]);} catch(error){toast(error.message);return;}
   function followImport(jobId) {
@@ -656,28 +760,43 @@ async function uploadSheet() {
     };poll();
   }
   const content=el('div',{class:'form-stack'});
+  if(state.importBatch)content.append(button('查看上次导入结果',()=>showImportBatch(state.importBatch),'text-button'));
   if(local.enabled){
     const available=local.files.filter(item=>!item.imported);
-    const selected=el('select',{'aria-label':'服务器目录中的刊物'},
-      el('option',{value:''},available.length?`请选择刊物（${available.length} 本尚未导入）`:'目录内刊物均已导入或暂无文件'),
-      ...available.map(item=>el('option',{value:item.id},`${item.name} · ${(item.size/1024**2).toFixed(1)} MB`)));
+    const count=el('span',{class:'count'}),list=el('div',{class:'local-import-files','aria-label':'服务器目录中的刊物'});
+    const choices=available.map(item=>{
+      const input=el('input',{type:'checkbox','aria-label':item.name,onchange:()=>refresh()});
+      list.append(el('label',{class:'local-import-choice'},input,
+        el('span',{},el('strong',{},item.name),el('small',{},`${(item.size/1024**2).toFixed(1)} MB`))));
+      return {input,item};
+    });
+    function refresh(){const selected=choices.filter(c=>c.input.checked).length;count.textContent=`已选 ${selected} / ${available.length} 本`;start.disabled=!selected;}
     const start=button('直接导入，不复制',action(async()=>{
-      if(!selected.value)throw new Error('请先选择刊物');
+      const selected=choices.filter(c=>c.input.checked).map(c=>c.item);
+      if(!selected.length)throw new Error('请先选择刊物');
+      if(selected.length>200)throw new Error('每次最多选择 200 本刊物');
       start.disabled=true;
-      try{const {jobId}=await api('/local-library/import',{method:'POST',data:{fileId:selected.value}});followImport(jobId);}
-      finally{start.disabled=false;}
+      try{
+        const data=selected.length===1?{fileId:selected[0].id}:{fileIds:selected.map(item=>item.id)};
+        const {jobId}=await api('/local-library/import',{method:'POST',data});
+        if(selected.length===1)followImport(jobId);else followLocalBatch(jobId,selected);
+      }finally{refresh();}
     }),'primary');
-    start.disabled=!available.length;
+    refresh();
+    const controls=el('div',{class:'row'},button('全选未导入',()=>{for(const c of choices)c.input.checked=true;refresh();},'text-button'),
+      button('清空选择',()=>{for(const c of choices)c.input.checked=false;refresh();},'text-button'),count);
+    if(!available.length)list.append(el('p',{class:'muted'},'目录内刊物均已导入或暂无文件'));
     content.append(el('section',{class:'form-stack local-import'},el('h3',{},'从服务器目录导入'),
-      el('p',{class:'muted'},'直接使用原文件，无需上传或复制。导入后请保留原文件的位置与名称。'),selected,start));
+      el('p',{class:'muted'},'可多选或全选，每批最多 200 本。直接使用原文件，无需上传或复制；请保留原文件的位置与名称。'),controls,list,start));
   }
-  const file=el('input',{type:'file',accept:'.epub,.pdf','aria-label':'选择刊物'});
+  const file=el('input',{type:'file',accept:'.epub,.pdf',multiple:true,'aria-label':'选择刊物'});
   const megabytes=bytes=>(bytes/1024**2).toLocaleString(undefined,{maximumFractionDigits:1});
   const usage=el('p',{class:'muted upload-quota'},`单个文件最多 ${megabytes(quota.fileBytes)} MB；每日合计 ${megabytes(quota.dailyBytes)} MB，今天剩余 ${megabytes(quota.remainingBytes)} MB（按服务器日期 ${quota.day}）。`);
-  const form=el('form',{class:'form-stack upload-form'},el('p',{class:'muted'},'添加 EPUB 或 PDF。摘要可在文章目录中生成。'),usage,file,
+  const form=el('form',{class:'form-stack upload-form'},el('p',{class:'muted'},'选择一个或多个 EPUB / PDF；多文件逐本上传并显示结果。摘要可在文章目录中生成。'),usage,file,
     el('button',{type:'submit',class:'primary'},'上传并加入书库'));
   form.onsubmit=action(async event=>{
     event.preventDefault();if(!file.files.length)return;
+    if(file.files.length>1){void uploadBatch([...file.files]).catch(error=>toast(error.message));return;}
     if(file.files[0].size>quota.fileBytes)throw new Error('单个文件不得超过 50 MB');
     const submit=$('button',form);submit.disabled=true;
     try {

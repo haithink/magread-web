@@ -1076,7 +1076,7 @@ def create_app(allowed_hosts=(), secure_cookie=False, https_hosts=(), cloudflare
             raise ValueError('没有找到可阅读的正文')
         with data_lock:
             if store.get_book(bid):
-                raise ValueError('同名刊物已在书库中')
+                raise FileExistsError('同名刊物已在书库中')
             if reference:
                 meta, _ = store.add_book(str(path), str(root / 'books'), reference=True)
             else:
@@ -1101,6 +1101,48 @@ def create_app(allowed_hosts=(), secure_cookie=False, https_hosts=(), cloudflare
         if not direct_local_access():
             abort(403, '请在服务器本机通过 localhost 或 127.0.0.1 使用目录导入')
         data = payload()
+        if 'fileIds' in data:
+            file_ids = data['fileIds']
+            if (not isinstance(file_ids, list) or not 1 <= len(file_ids) <= 200
+                    or any(not isinstance(key, str) or not re.fullmatch(r'[a-f0-9]{64}', key) for key in file_ids)):
+                abort(400, '每次请选择 1–200 个刊物文件')
+            file_ids = list(dict.fromkeys(file_ids))
+            available = local_library.files()
+            if any(key not in available for key in file_ids):
+                abort(400, '部分文件已不存在或不在允许的目录中，请刷新列表')
+            names = {key: available[key].name for key in file_ids}
+            def batch_work(update, control):
+                result = dict(total=len(file_ids), completed=0, added=0, skipped=0, failed=0, items=[])
+                def publish(status):
+                    update(status=status, importProgress=dict(result, items=[dict(row) for row in result['items']]))
+                publish('准备批量导入')
+                for index, key in enumerate(file_ids):
+                    name = names[key]
+                    row = dict(fileId=key, name=name)
+                    prefix = f'{index+1}/{len(file_ids)} · {name}'
+                    publish(f'正在导入 {prefix}')
+                    try:
+                        path = local_library.selected(key)
+                        bid = store.sanitize_id(path.stem)
+                        with data_lock:
+                            exists = store.get_book(bid)
+                        if exists:
+                            raise FileExistsError('同名刊物已在书库中')
+                        imported = import_publication(path, lambda **v: publish(f'{prefix} · {v["status"]}'), reference=True)
+                        row.update(imported, status='added')
+                        result['added'] += 1
+                    except FileExistsError:
+                        row.update(status='skipped', error='同名刊物已在书库中')
+                        result['skipped'] += 1
+                    except Exception as error:
+                        row.update(status='failed', error=clean_error(error))
+                        result['failed'] += 1
+                    result['items'].append(row)
+                    result['completed'] += 1
+                    publish(f'已处理 {result["completed"]}/{result["total"]} 本')
+                return result
+            batch_key = hashlib.sha256(json.dumps(sorted(file_ids)).encode()).hexdigest()
+            return accepted(jobs.submit(('local-import-batch', batch_key), batch_work))
         file_id = data.get('fileId')
         if not isinstance(file_id, str):
             abort(400, '请选择待导入文件')

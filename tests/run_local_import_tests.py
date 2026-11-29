@@ -160,6 +160,41 @@ class LocalImportTests(unittest.TestCase):
         client.post('/api/login', json={'password': (self.root / 'access-code.txt').read_text().strip()})
         self.assertEqual(client.get('/api/local-library').json, {'enabled': False, 'files': []})
 
+    def batch(self, ids):
+        return self.client.post('/api/local-library/import', json={'fileIds': ids}, headers=self.headers)
+
+    def test_batch_continues_after_errors_skips_duplicates_and_reports_results(self):
+        self.assertEqual(self.wait(self.start())['state'], 'done')
+        (self.sources / 'Broken.epub').write_bytes(b'not an epub')
+        (self.sources / 'Other.epub').write_bytes(publication('Another article'))
+        files = self.files()
+        result = self.wait(self.batch([f['id'] for f in files]))
+        self.assertEqual(result['state'], 'done', result)
+        summary = result['result']
+        self.assertEqual((summary['total'], summary['completed'], summary['added'], summary['skipped'], summary['failed']), (3, 3, 1, 1, 1))
+        statuses = {row['name']: row['status'] for row in summary['items']}
+        self.assertEqual(statuses, {'Broken.epub': 'failed', 'NewIssue.epub': 'skipped', 'Other.epub': 'added'})
+        self.assertEqual(result['importProgress'], summary)
+        self.assertEqual(store.get_book('Other')['path'], str((self.sources / 'Other.epub').resolve()))
+        self.assertFalse((self.root / 'books/Other.epub').exists())
+        self.assertEqual(self.client.get('/api/upload-quota').json['usedBytes'], 0)
+
+    def test_batch_request_validation_deduplicates_ids(self):
+        key = self.files()[0]['id']
+        for invalid in ([], [key] * 201, 'not-a-list', [123], ['../Outside.epub'], ['0' * 64]):
+            self.assertEqual(self.batch(invalid).status_code, 400)
+        result = self.wait(self.batch([key, key]))
+        self.assertEqual(result['result']['total'], 1)
+        self.assertEqual(result['result']['added'], 1)
+
+    def test_batch_keeps_localhost_and_csrf_guards(self):
+        key = self.files()[0]['id']
+        self.assertEqual(self.client.post('/api/local-library/import', json={'fileIds': [key]}).status_code, 403)
+        self.assertEqual(self.batch([key]).status_code, 202)
+        remote = self.client.post('/api/local-library/import', json={'fileIds': [key]},
+            headers=dict(self.headers, **{'X-Forwarded-Proto': 'https'}))
+        self.assertEqual(remote.status_code, 403)
+
 
 if __name__ == '__main__':
     unittest.main()
