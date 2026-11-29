@@ -9,6 +9,7 @@ from playwright.sync_api import sync_playwright, expect
 from run_pdf_paragraph_tests import PdfParagraphTests
 from run_web_tests import WebTests, config, store, core_dict
 from run_vocab_hover_browser_tests import hover_word
+from kandu import core_sentence
 
 
 def main():
@@ -18,8 +19,11 @@ def main():
     meta=dict(fixture.meta,fileName='Synthetic PDF.pdf',lastModified=0)
     store.save_library([meta])
     sentence='What did Google have to show for it?'
+    # Sentence caches now include paragraph context and the selected model.
+    identity=core_sentence.identity(core_sentence.context(fixture.new[0],1,sentence),
+                                    config.get_llm(config.load_settings()))
     store.save_analysis(meta['id'],sentence,0,dict(translation='谷歌到底有什么成果？',
-        context='团队与竞争的讨论。',grammarComponents=[dict(text=sentence,label='原句')]))
+        context='团队与竞争的讨论。',grammarComponents=[dict(text=sentence,label='原句')]),identity=identity)
     server=make_server('127.0.0.1',0,WebTests.app)
     thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
     errors=[]
@@ -55,7 +59,7 @@ def main():
                     p.dispatchEvent(new MouseEvent('dblclick',{bubbles:true}));
                 }''')
                 expect(page.locator('.analysis-sentence')).to_have_text(sentence)
-                expect(page.locator('.analysis-block').last).to_contain_text('谷歌到底有什么成果？')
+                expect(page.locator('.analysis-block').filter(has_text='谷歌到底有什么成果？')).to_be_visible()
                 assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
                 if folder:=os.environ.get('KANDU_TEST_ARTIFACTS'):
                     target=Path(folder);target.mkdir(parents=True,exist_ok=True)

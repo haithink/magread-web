@@ -1,11 +1,13 @@
-"""按 PDF 内部文章目录切分正文，不把页数误当作文章边界。"""
+"""按 PDF 书签、链接或经页码校验的纸面目录切分文章。"""
 import re
+from collections import Counter
 from pathlib import Path
 
 import pymupdf
 
 PARSER_VERSION = 2
 PARAGRAPH_VERSION = 1
+CONTENTS_VERSION = 1
 _NAV = re.compile(r"^\|?\s*(?:(?:Next|Previous|Section menu|Main menu)\s*\|\s*)+(?:Next|Previous|Section menu|Main menu)?\s*\|?$", re.I)
 _WATERMARK = re.compile(r"zlibrary|this (?:article|file) was downloaded by|中商海外高资", re.I)
 
@@ -93,6 +95,153 @@ def _linked_starts(doc):
     return _unique_starts(starts)
 
 
+def _page_lines(page):
+    data = page.get_text('dict', flags=pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES)
+    return [line for block in data['blocks'] if block['type'] == 0 for line in block['lines']]
+
+
+def _printed_starts(doc):
+    """Read aligned title/folio rows, then verify their offset against page footers.
+
+    A printed contents page is evidence, unlike guessing articles from every
+    large heading. Require several increasing entries and a well-supported
+    page-number offset before accepting this fallback.
+    """
+    entries = []
+    for page in doc.pages(0, min(16, len(doc))):
+        lines = _page_lines(page)
+        headings = [line for line in lines if re.fullmatch(
+            r'(?:table of )?contents', _text(''.join(s['text'] for s in line['spans'])), re.I)
+            and line['bbox'][1] < page.rect.height * .35]
+        if not headings:
+            continue
+        candidates = []
+        number_lines = [line for line in lines if re.fullmatch(r'\d{1,4}',
+                        _text(''.join(s['text'] for s in line['spans'])))]
+        for line in lines:
+            text = _text(''.join(s['text'] for s in line['spans']))
+            if not re.fullmatch(r'\d{1,4}', text) or not 1 <= int(text) <= len(doc):
+                continue
+            box = line['bbox']
+            if not page.rect.height * .08 < box[1] < page.rect.height * .90:
+                continue
+            nearby = [other for other in lines if other is not line
+                      and other['bbox'][2] <= box[0] + 1
+                      and abs(other['bbox'][3] - box[3]) <= max(3, (box[3] - box[1]) * .4)]
+            nearby = [other for other in nearby if re.search(r'[A-Za-z]{3}',
+                      ''.join(s['text'] for s in other['spans']))]
+            if not nearby:
+                continue
+            # The title is nearest the number; a section label may sit to its left.
+            title_line = max(nearby, key=lambda other: other['bbox'][2])
+            title_lines = [title_line]
+            while True:
+                first = title_lines[0]
+                previous = [other for other in lines if abs(other['bbox'][0] - first['bbox'][0]) <= 2
+                            and 0 <= first['bbox'][1] - other['bbox'][3] <= 6
+                            and re.search(r'[A-Za-z]{3}', ''.join(s['text'] for s in other['spans']))
+                            and not any(abs(number['bbox'][3] - other['bbox'][3]) <= 3
+                                        and number['bbox'][0] > other['bbox'][2] for number in number_lines)]
+                if not previous:
+                    break
+                title_lines.insert(0, max(previous, key=lambda other: other['bbox'][3]))
+            title = _text(' '.join(''.join(s['text'] for s in other['spans']) for other in title_lines)).strip(' .·')
+            if 8 <= len(title) <= 250:
+                candidates.append(dict(title=title, printed=int(text), toc=page.number, numberX=box[2]))
+        # Aligned page-number columns exclude contributor sidebars and stray dates.
+        columns = Counter(round(item['numberX'] / 6) for item in candidates)
+        candidates = [item for item in candidates if columns[round(item['numberX'] / 6)] >= 4]
+        if len(candidates) >= 5 and all(a['printed'] < b['printed'] for a, b in zip(candidates, candidates[1:])):
+            entries.extend(candidates)
+    if not entries:
+        return []
+    offsets = Counter()
+    for page in doc:
+        numbers = {int(word[4]) for word in page.get_text('words')
+                   if word[1] > page.rect.height * .93 and re.fullmatch(r'\d{1,4}', word[4])}
+        offsets.update(page.number - number for number in numbers)
+    if not offsets:
+        return []
+    offset, votes = offsets.most_common(1)[0]
+    if votes < max(3, min(12, len(doc) // 5)):
+        return []
+    starts = [dict(title=item['title'], page=item['printed'] + offset, y=0)
+              for item in entries if item['toc'] < item['printed'] + offset < len(doc)]
+    if len(starts) < 5 or len(starts) < len(entries) * .9:
+        return []
+    for start in starts:
+        start.update(_column_start(doc[start['page']]))
+    return _unique_starts(starts)
+
+
+def _column_start(page):
+    """A new article may begin halfway down a later column of a shared page."""
+    blocks = page.get_text('dict', flags=pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES)['blocks']
+    blocks = [b for b in blocks if b['type'] == 0 and b.get('lines')]
+    body = [b for b in blocks if len(_text(' '.join(''.join(s['text'] for s in line['spans'])
+             for line in b['lines'])).split()) >= 20
+            and max(s['size'] for line in b['lines'] for s in line['spans']) < 15
+            and page.rect.width * .18 < b['bbox'][2] - b['bbox'][0] < page.rect.width * .55]
+    headings = [b for b in blocks if max(s['size'] for line in b['lines'] for s in line['spans']) >= 16
+                and len(_text(' '.join(''.join(s['text'] for s in line['spans']) for line in b['lines']))) >= 6]
+    for heading in sorted(headings, key=lambda b: b['bbox'][1]):
+        x, y = heading['bbox'][:2]
+        if x < page.rect.width * .30:
+            return dict(x=0, y=0)
+        preceding = [b for b in body if b['bbox'][2] < x + 8 and b['bbox'][1] <= y + 20]
+        column = [b['bbox'][0] for b in body if abs(b['bbox'][0] - x) <= page.rect.width * .06]
+        if preceding and column:
+            return dict(x=min(column), y=y)
+    return dict(x=0, y=0)
+
+
+def _printed_position(block, start):
+    # All columns left of a new heading belong to the preceding article, even
+    # when their text sits below that heading. Later columns follow it entirely.
+    x = start.get('x', 0)
+    left, top = block['bbox'][:2]
+    if left < x - 8:
+        return -1
+    if left > x + 30:
+        return 1
+    return -1 if top < start['y'] - 2 else 1
+
+
+def _printed_fonts(doc, starts):
+    counts = Counter()
+    for start in starts:
+        for line in _page_lines(doc[start['page']]):
+            for span in line['spans']:
+                counts[span['font']] += len(span['text'].strip())
+    return {font for font, count in counts.items() if count >= 80}
+
+
+def _printed_blocks(page, blocks, fonts, is_start):
+    blocks = [b for b in blocks if b['type'] == 0 and b.get('lines')]
+    # Advertisements often interrupt an article across two physical pages. Keep
+    # unnumbered opener pages, but exclude an intervening page only when both
+    # its footer and every known editorial typeface are absent.
+    numbered = any(w[1] > page.rect.height * .93 and re.fullmatch(r'\d{1,4}', w[4])
+                   for w in page.get_text('words'))
+    if not is_start and not numbered and fonts and not any(
+            s['font'] in fonts for b in blocks for line in b['lines'] for s in line['spans']):
+        return []
+    # PDF object order is not reading order. The contents fallback is for print
+    # layouts; follow each body column from top to bottom instead of zigzagging.
+    columns = []
+    for block in sorted(blocks, key=lambda b: b['bbox'][0]):
+        box = block['bbox']
+        if (page.rect.width * .18 < box[2] - box[0] < page.rect.width * .55
+                and sum(len(s['text']) for line in block['lines'] for s in line['spans']) >= 150
+                and max(s['size'] for line in block['lines'] for s in line['spans']) < 15):
+            if not columns or box[0] - columns[-1] > 30:
+                columns.append(box[0])
+    if len(columns) < 2:
+        return sorted(blocks, key=lambda b: (b['bbox'][1], b['bbox'][0]))
+    return sorted(blocks, key=lambda b: (min(range(len(columns)), key=lambda i: abs(columns[i] - b['bbox'][0])),
+                                          b['bbox'][1], b['bbox'][0]))
+
+
 def parse(file_path):
     with pymupdf.open(file_path) as doc:
         if not len(doc):
@@ -103,11 +252,16 @@ def parse(file_path):
             starts = _linked_starts(doc)
             method = "linked_contents"
         if not starts:
+            starts = _printed_starts(doc)
+            method = 'printed_contents'
+        if not starts:
             starts = [{"title": Path(file_path).stem + "（完整 PDF · 未识别文章目录）", "page": 0, "y": 0}]
             method = "document"
 
         articles = []
         page_blocks = {}
+        printed_fonts = _printed_fonts(doc, starts) if method == 'printed_contents' else set()
+        start_pages = {s['page'] for s in starts}
         for i, start in enumerate(starts):
             end = starts[i + 1] if i + 1 < len(starts) else {"page": len(doc), "y": 0}
             paragraphs, paragraph_pages = [], []
@@ -115,7 +269,7 @@ def parse(file_path):
             for page_no in range(start["page"], min(end["page"] + 1, len(doc))):
                 lower = start["y"] if page_no == start["page"] else 0
                 upper = end["y"] if page_no == end["page"] else float("inf")
-                if upper <= lower:
+                if upper <= lower and method != 'printed_contents':
                     continue
                 if page_no not in page_blocks:
                     # Article starts are ordered; only the shared boundary page
@@ -123,14 +277,25 @@ def parse(file_path):
                     page_blocks.clear()
                     page_blocks[page_no] = doc[page_no].get_text(
                         "dict", flags=pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES)['blocks']
+                    if method == 'printed_contents':
+                        page_blocks[page_no] = _printed_blocks(doc[page_no], page_blocks[page_no],
+                                                              printed_fonts, page_no in start_pages)
                 for block in page_blocks[page_no]:
                     if block['type'] != 0 or not block.get('lines'):
                         continue
                     box = block['bbox']
+                    if method == 'printed_contents':
+                        if page_no == start['page'] and _printed_position(block, start) < 0:
+                            continue
+                        if page_no == end['page'] and _printed_position(block, end) > 0:
+                            continue
+                        # Folios and running headers are not article paragraphs.
+                        if box[1] > doc[page_no].rect.height * .93:
+                            continue
                     # 按行判断同页边界，跨越目录锚点的文本块也不会串篇。
-                    if box[3] <= lower or box[1] >= upper:
+                    if method != 'printed_contents' and (box[3] <= lower or box[1] >= upper):
                         continue
-                    if box[1] < lower - 2 or box[3] > upper + 2:
+                    if method != 'printed_contents' and (box[1] < lower - 2 or box[3] > upper + 2):
                         text = doc[page_no].get_textbox(pymupdf.Rect(box[0], max(box[1], lower),
                                                                    box[2], min(box[3], upper)))
                     else:
@@ -155,6 +320,27 @@ def parse(file_path):
         if not articles:
             raise ValueError("PDF 未提取到可阅读文字，可能是扫描件，需要先进行 OCR 文字识别。")
         return articles
+
+
+def relocate_document_record(old_article, record, articles):
+    old_index = record.get('paragraphIndex', -1)
+    if not 0 <= old_index < len(old_article.get('paragraphs', [])):
+        return None
+    page = old_article['paragraphPages'][old_index]
+    text = old_article['paragraphs'][old_index]
+    for article in articles:
+        for index, (paragraph, source_page) in enumerate(zip(article['paragraphs'], article['paragraphPages'])):
+            offset = paragraph.find(text)
+            if source_page != page or offset < 0:
+                continue
+            offset = min(len(paragraph), offset + record.get('paragraphOffset', 0))
+            consumed = sum(len(p) + 1 for p in article['paragraphs'][:index]) + offset
+            total = sum(len(p) + 1 for p in article['paragraphs'])
+            return article['index'], dict(record, title=article['title'], titleZh='', paragraphIndex=index,
+                paragraphOffset=offset, paragraphStart=paragraph[:160], paragraphCount=len(article['paragraphs']),
+                wordCount=len(re.findall(r"[A-Za-z]+(?:[’'-][A-Za-z]+)*", ' '.join(article['paragraphs']))),
+                progress=consumed / max(total, 1), atStart=consumed == 0, atEnd=False)
+    return None
 
 
 def relocate_legacy_record(file_path, old_article, record, articles):

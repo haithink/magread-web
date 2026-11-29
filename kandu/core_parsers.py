@@ -363,8 +363,14 @@ def ensure_content(meta: dict) -> dict:
 
 
 def _content_current(meta, cache):
-    return (isinstance(cache, dict) and cache.get("bookSize") == meta["size"]
-            and (meta["ext"] != "pdf" or cache.get("pdfParserVersion") == PDF_PARSER_VERSION))
+    if not isinstance(cache, dict) or cache.get('bookSize') != meta['size']:
+        return False
+    if meta['ext'] != 'pdf':
+        return True
+    if cache.get('pdfParserVersion') != PDF_PARSER_VERSION:
+        return False
+    return (cache.get('pdfContentsVersion') == core_pdf.CONTENTS_VERSION
+            or not any(a.get('pdfSplitMethod') == 'document' for a in cache.get('articles', [])))
 
 
 def _ensure_content(meta):
@@ -389,17 +395,22 @@ def _ensure_content(meta):
     if fmt == "pdf":
         payload["pdfParserVersion"] = PDF_PARSER_VERSION
         payload["pdfParagraphVersion"] = core_pdf.PARAGRAPH_VERSION
+        payload['pdfContentsVersion'] = core_pdf.CONTENTS_VERSION
         if cache and cache.get("pdfParserVersion") != PDF_PARSER_VERSION:
             _migrate_pdf_cache(meta, cache, articles)
+        elif cache and len(articles) > 1 and any(a.get('pdfSplitMethod') == 'document' for a in cache.get('articles', [])):
+            _migrate_pdf_cache(meta, cache, articles, backup_name=f'before_pdf_contents_v{core_pdf.CONTENTS_VERSION}')
     _atomic_json_write(cf, payload)
     return {"bookId": meta["id"], "format": fmt, "articles": articles}
 
 
-def _migrate_pdf_cache(meta, old, articles):
+def _migrate_pdf_cache(meta, old, articles, backup_name=None):
+    import os
     import shutil
+    import tempfile
 
     folder = _cache_dir(meta["id"])
-    backup = folder / f"before_pdf_v{PDF_PARSER_VERSION}"
+    backup = folder / (backup_name or f"before_pdf_v{PDF_PARSER_VERSION}")
     backup.mkdir(exist_ok=True)
     files = [folder / "content.json", folder / "digest.json", *folder.glob("vocab_*.json"),
              *folder.glob("analysis_*.json")]
@@ -408,14 +419,24 @@ def _migrate_pdf_cache(meta, old, articles):
                     (_article_states_file(meta["id"]), backup / "article_states.json")])
     for source, destination in backups:
         if source.exists() and not destination.exists():
-            shutil.copy2(source, destination)
+            with tempfile.NamedTemporaryFile(dir=backup, suffix='.tmp', delete=False) as stream:
+                temporary = Path(stream.name)
+            try:
+                shutil.copy2(source, temporary)
+                os.replace(temporary, destination)
+            finally:
+                temporary.unlink(missing_ok=True)
     legacy_articles = old.get("articles", [])
-    if len(legacy_articles) == 1 and not old.get("pdfParserVersion"):
+    if len(legacy_articles) == 1 and (not old.get("pdfParserVersion")
+                                     or legacy_articles[0].get('pdfSplitMethod') == 'document'):
         history = _json_read(backup / "reading_history.json") or {}
         migrated = {}
         record = history.get("0")
         if record:
-            moved = core_pdf.relocate_legacy_record(meta["path"], legacy_articles[0], record, articles)
+            if legacy_articles[0].get('paragraphPages'):
+                moved = core_pdf.relocate_document_record(legacy_articles[0], record, articles)
+            else:
+                moved = core_pdf.relocate_legacy_record(meta["path"], legacy_articles[0], record, articles)
             if moved:
                 index, position = moved
                 migrated[str(index)] = position
