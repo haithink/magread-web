@@ -17,6 +17,8 @@ def main():
     parser.add_argument('--https-host', action='append', default=[], help='Additional HTTPS hostname with Secure cookies; keeps local HTTP login working')
     parser.add_argument('--cloudflare-host', action='append', default=[], help='HTTPS hostname served by local cloudflared; trust CF-Connecting-IP only on loopback for this host')
     parser.add_argument('--secure-cookie', action='store_true', help='Enable for HTTPS behind a trusted tunnel')
+    parser.add_argument('--local-import-dir', action='append', default=[], type=Path,
+                        help='Trusted publication directory: reference files in place; directory picker is loopback-only')
     args = parser.parse_args()
     desktop = Path(os.environ.get('KANDU_DATA_DIR') or base / 'KanduDesktop').resolve()
     data = args.data_dir.resolve()
@@ -33,7 +35,7 @@ def main():
     from webapp.upload_security import REQUEST_BYTES
     from waitress import serve
     app = create_app(allowed_hosts=args.allowed_host, secure_cookie=args.secure_cookie, https_hosts=args.https_host,
-                     cloudflare_hosts=args.cloudflare_host)
+                     cloudflare_hosts=args.cloudflare_host, local_import_dirs=args.local_import_dir)
     print(f'Kandu Web: http://127.0.0.1:{args.port}', flush=True)
     for address in sorted({r[4][0] for r in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)}):
         print(f'LAN address: http://{address}:{args.port}', flush=True)

@@ -34,6 +34,7 @@ from webapp import article_tags
 from webapp import podcasts
 from webapp import podcast_covers
 from webapp import podcast_library
+from webapp.local_library import LocalLibrary
 from webapp.login_security import ClientAddressError, LoginLimiter, login_address
 from webapp.config_security import ConfigAccess
 from webapp.upload_security import (UploadQuota, UploadQuotaExceeded, UploadState, UploadRequest,
@@ -150,7 +151,7 @@ class HostCookieSessionInterface(SecureCookieSessionInterface):
         return super().get_cookie_secure(app) or hostname.lower() in app.config['HTTPS_HOSTS']
 
 
-def create_app(allowed_hosts=(), secure_cookie=False, https_hosts=(), cloudflare_hosts=()):
+def create_app(allowed_hosts=(), secure_cookie=False, https_hosts=(), cloudflare_hosts=(), local_import_dirs=()):
     root = config.app_dir()
     auth_file = root / 'web-auth.json'
     if not auth_file.exists():
@@ -176,6 +177,7 @@ def create_app(allowed_hosts=(), secure_cookie=False, https_hosts=(), cloudflare
     jobs = Jobs(diagnostics)
     app.extensions['jobs'] = jobs
     data_lock = threading.RLock()
+    local_library = LocalLibrary(local_import_dirs)
     sync_devices = SyncDevices(root, data_lock)
     book_locks = {}
     analysis_locks = [threading.Lock() for _ in range(64)]
@@ -1051,6 +1053,65 @@ def create_app(allowed_hosts=(), secure_cookie=False, https_hosts=(), cloudflare
             current['control'].cancel()
         return jsonify(ok=True)
 
+    def direct_local_access():
+        return (request.remote_addr in ('127.0.0.1', '::1')
+                and (urlsplit(request.host_url).hostname or '').lower() in ('127.0.0.1', 'localhost', '::1')
+                and not any(request.headers.get(h) for h in ('CF-Connecting-IP', 'CF-Visitor', 'Forwarded',
+                    'X-Forwarded-For', 'X-Forwarded-Host', 'X-Forwarded-Proto')))
+
+    def import_publication(path, update, *, reference=False):
+        bid = store.sanitize_id(path.stem)
+        if not BOOK_ID.fullmatch(bid) or bid in ('.', '..'):
+            raise ValueError('刊物文件名无效')
+        if not path.is_file():
+            raise ValueError('刊物文件已不存在，请刷新后重试')
+        if path.stat().st_size > app.config['UPLOAD_FILE_BYTES']:
+            raise ValueError('单个文件不得超过 50 MB')
+        update(status='正在解析刊物和提取封面')
+        if path.suffix.lower() == '.epub':
+            _, articles = store.epub_parse(str(path))
+        else:
+            articles = store.pdf_parse(str(path))
+        if not articles:
+            raise ValueError('没有找到可阅读的正文')
+        with data_lock:
+            if store.get_book(bid):
+                raise ValueError('同名刊物已在书库中')
+            if reference:
+                meta, _ = store.add_book(str(path), str(root / 'books'), reference=True)
+            else:
+                meta, _ = store.add_book(str(path), str(root / 'books'))
+        store.ensure_content(meta)
+        store.ensure_cover(meta)
+        return dict(bookId=meta['id'], storage='reference' if reference else 'managed')
+
+    @app.get('/api/local-library')
+    def local_files():
+        if not direct_local_access():
+            return jsonify(enabled=False, files=[])
+        entries = {m['id'] for m in store.load_library()}
+        files = [dict(id=key, name=path.name, size=path.stat().st_size,
+                      imported=store.sanitize_id(path.stem) in entries)
+                 for key, path in local_library.files().items()]
+        files.sort(key=lambda f: f['name'].casefold())
+        return jsonify(enabled=bool(local_library.roots), files=files)
+
+    @app.post('/api/local-library/import')
+    def import_local():
+        if not direct_local_access():
+            abort(403, '请在服务器本机通过 localhost 或 127.0.0.1 使用目录导入')
+        data = payload()
+        file_id = data.get('fileId')
+        if not isinstance(file_id, str):
+            abort(400, '请选择待导入文件')
+        path = local_library.selected(file_id)
+        bid = store.sanitize_id(path.stem)
+        if store.get_book(bid):
+            abort(409, '同名刊物已在书库中')
+        def work(update, control):
+            return import_publication(local_library.selected(file_id), update, reference=True)
+        return accepted(jobs.submit(('local-import', bid), work))
+
     @app.post('/api/books')
     def upload():
         file = request.files.get('file')
@@ -1079,20 +1140,9 @@ def create_app(allowed_hosts=(), secure_cookie=False, https_hosts=(), cloudflare
             raise
         def work(update, control):
             try:
-                update(status='正在解析刊物和提取封面')
-                if ext == '.epub':
-                    _, articles = store.epub_parse(str(path))
-                else:
-                    articles = store.pdf_parse(str(path))
-                if not articles:
-                    raise ValueError('没有找到可阅读的正文')
-                with data_lock:
-                    if store.get_book(bid):
-                        raise ValueError('同名刊物已被其他设备添加')
-                    meta, _ = store.add_book(str(path), str(root / 'books'))
-                store.ensure_content(meta)
-                store.ensure_cover(meta)
-                return dict(bookId=meta['id'])
+                update(status='正在检查服务器原刊，避免重复复制')
+                existing = local_library.matching(path)
+                return import_publication(existing or path, update, reference=existing is not None)
             finally:
                 shutil.rmtree(staging)
         try:

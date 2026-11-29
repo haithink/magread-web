@@ -629,8 +629,8 @@ def save_library(entries):
     _atomic_json_write(library_file(), entries)
 
 
-def add_book(src: str, books_dir: str):
-    """把刊物文件复制进书库存储并返回 (meta, status)；status: added/exists。"""
+def add_book(src: str, books_dir: str, *, reference=False):
+    """复制或引用刊物并返回 (meta, status)；引用模式保留原文件位置。"""
     import json
     import shutil
     import time
@@ -641,12 +641,18 @@ def add_book(src: str, books_dir: str):
     if ext not in ("epub", "pdf"):
         raise ValueError(f"不支持的格式：{src.suffix}")
     bd = Path(books_dir)
-    bd.mkdir(parents=True, exist_ok=True)
     bid = sanitize_id(src.stem)
-    dst = bd / f"{bid}.{ext}"
-    status = "exists" if dst.exists() else "added"
-    if not dst.exists():
-        shutil.copy2(str(src), str(dst))
+    if reference:
+        dst = src.resolve(strict=True)
+        if not dst.is_file():
+            raise ValueError('请选择刊物文件')
+        status = "added"
+    else:
+        bd.mkdir(parents=True, exist_ok=True)
+        dst = bd / f"{bid}.{ext}"
+        status = "exists" if dst.exists() else "added"
+        if not dst.exists():
+            shutil.copy2(str(src), str(dst))
     meta = {
         "id": bid,
         "fileName": src.name,
@@ -656,6 +662,8 @@ def add_book(src: str, books_dir: str):
         "path": str(dst),
         "addedAt": int(time.time() * 1000),
     }
+    if reference:
+        meta['storageMode'] = 'reference'
     entries = load_library()
     entries = [e for e in entries if e.get("id") != bid]
     entries.append(meta)
@@ -666,11 +674,14 @@ def add_book(src: str, books_dir: str):
 
 def remove_book(book_id: str):
     """从书库移除：删除登记、书库内文件副本、缓存/封面与阅读标记。"""
-    entries = [e for e in load_library() if e.get("id") != book_id]
+    library = load_library()
+    meta = next((e for e in library if e.get('id') == book_id), {})
+    entries = [e for e in library if e.get("id") != book_id]
     save_library(entries)
     settings = cfgmod.load_settings()
-    for f in Path(cfgmod.books_dir(settings)).glob(f"{book_id}.*"):
-        f.unlink(missing_ok=True)
+    if meta.get('storageMode') != 'reference':
+        for f in Path(cfgmod.books_dir(settings)).glob(f"{book_id}.*"):
+            f.unlink(missing_ok=True)
     purge_book_cache(book_id)
     _article_states_file(book_id).unlink(missing_ok=True)
     _reading_history_file(book_id).unlink(missing_ok=True)

@@ -642,8 +642,35 @@ async function podcastSheet() {
 }
 
 async function uploadSheet() {
-  let quota;
-  try {quota=await api('/upload-quota');} catch(error){toast(error.message);return;}
+  let quota,local;
+  try {[quota,local]=await Promise.all([api('/upload-quota'),api('/local-library')]);} catch(error){toast(error.message);return;}
+  function followImport(jobId) {
+    closeSheet();
+    state.activeJobs.set(jobId,{status:'正在添加刊物'});displayJobBar();
+    const poll=async()=>{
+      try{const job=await api('/jobs/'+jobId);state.activeJobs.set(jobId,{status:job.status});displayJobBar();
+        if(job.state==='done'||job.state==='error'){state.activeJobs.delete(jobId);displayJobBar();
+          if(job.error)toast(job.error);else {toast(job.result.storage==='reference'?'刊物已加入，直接使用原文件':'刊物已加入书库');location.hash=`#/book/${encodeURIComponent(job.result.bookId)}`;}return;}
+        setTimeout(poll,700);
+      }catch(error){state.activeJobs.delete(jobId);displayJobBar();toast(error.message);}
+    };poll();
+  }
+  const content=el('div',{class:'form-stack'});
+  if(local.enabled){
+    const available=local.files.filter(item=>!item.imported);
+    const selected=el('select',{'aria-label':'服务器目录中的刊物'},
+      el('option',{value:''},available.length?`请选择刊物（${available.length} 本尚未导入）`:'目录内刊物均已导入或暂无文件'),
+      ...available.map(item=>el('option',{value:item.id},`${item.name} · ${(item.size/1024**2).toFixed(1)} MB`)));
+    const start=button('直接导入，不复制',action(async()=>{
+      if(!selected.value)throw new Error('请先选择刊物');
+      start.disabled=true;
+      try{const {jobId}=await api('/local-library/import',{method:'POST',data:{fileId:selected.value}});followImport(jobId);}
+      finally{start.disabled=false;}
+    }),'primary');
+    start.disabled=!available.length;
+    content.append(el('section',{class:'form-stack local-import'},el('h3',{},'从服务器目录导入'),
+      el('p',{class:'muted'},'直接使用原文件，无需上传或复制。导入后请保留原文件的位置与名称。'),selected,start));
+  }
   const file=el('input',{type:'file',accept:'.epub,.pdf','aria-label':'选择刊物'});
   const megabytes=bytes=>(bytes/1024**2).toLocaleString(undefined,{maximumFractionDigits:1});
   const usage=el('p',{class:'muted upload-quota'},`单个文件最多 ${megabytes(quota.fileBytes)} MB；每日合计 ${megabytes(quota.dailyBytes)} MB，今天剩余 ${megabytes(quota.remainingBytes)} MB（按服务器日期 ${quota.day}）。`);
@@ -659,18 +686,11 @@ async function uploadSheet() {
       if(file.files[0].size>quota.remainingBytes)throw new Error('今日上传额度不足，每日累计最多 500 MB，请明天再试');
       const body=new FormData();body.append('file',file.files[0]);
       const {jobId}=await api('/books',{method:'POST',form:body,uploadSize:file.files[0].size});
-      closeSheet();
-      state.activeJobs.set(jobId,{status:'正在添加刊物'});displayJobBar();
-      const poll=async()=>{
-        try{const job=await api('/jobs/'+jobId);state.activeJobs.set(jobId,{status:job.status});displayJobBar();
-          if(job.state==='done'||job.state==='error'){state.activeJobs.delete(jobId);displayJobBar();
-            if(job.error)toast(job.error);else {toast('刊物已加入书库');location.hash=`#/book/${encodeURIComponent(job.result.bookId)}`;}return;}
-          setTimeout(poll,700);
-        }catch(error){state.activeJobs.delete(jobId);displayJobBar();toast(error.message);}
-      };poll();
+      followImport(jobId);
     }finally{submit.disabled=false;}
   });
-  showSheet('添加刊物',form);
+  content.append(form);
+  showSheet('添加刊物',content);
 }
 
 const labels={unread:'未读',read:'已读',uninterested:'不感兴趣'};
