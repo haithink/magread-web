@@ -362,7 +362,14 @@ function centerSheet() {
   }
   window.CSS?.highlights?.delete('kandu-vocabulary');
   window.CSS?.highlights?.delete('kandu-touch-selection');
-  if(!$('#sheet').open)$('#sheet').showModal();
+  if(!$('#sheet').open){
+    $('#sheet').showModal();
+    // The shared dialog retains its previous scroll offset, and native dialog
+    // autofocus may scroll to an action near the end of a long explanation.
+    // Reset only when opening; streaming updates must respect reader scrolling.
+    $('#sheet-title').focus({preventScroll:true});
+    $('#sheet').scrollTo({left:0,top:0,behavior:'instant'});
+  }
   window.scrollTo({left:x,top:y,behavior:'instant'});
   readingClockTick();flushReadingClock();
   readerDiagnostics.event('sheet.centered');

@@ -16,7 +16,16 @@ SENTENCE = 'It certainly won’t paper over the uncertainty.'
 PARAGRAPHS = [f'Note {i}. 🌙 The answer was candid. '+SENTENCE+' Readers appreciate clear explanations. '*5 for i in range(16)]
 RESULT = dict(context='OLD_MEANING', translation='OLD_TRANSLATION',
     grammarComponents=[dict(text='It', label='主语'), dict(text='certainly won’t paper over', label='谓语')],
-    grammarPoints=[dict(title='短语动词', text='paper over 指掩盖问题。')], vocab=[])
+    grammarPoints=[dict(title='短语动词', text='paper over 指掩盖问题。' * 100)],
+    vocab=[dict(word='paper over', sense='掩盖问题', example=SENTENCE)])
+
+
+def expect_sheet_start(page):
+    # Wait beyond dialog focus/scroll anchoring and the next polling tick.
+    page.wait_for_timeout(400)
+    assert page.locator('#sheet').evaluate('(node)=>node.scrollHeight>node.clientHeight')
+    assert page.locator('#sheet').evaluate('(node)=>node.scrollTop') == 0, 'New sentence explanation must open at the beginning'
+    assert page.locator('#sheet').evaluate('node=>node.contains(document.activeElement)'), 'Focus stays inside the modal'
 
 
 def explain(page, mobile, paragraph=4):
@@ -69,6 +78,24 @@ def main():
                 page.locator('#password').fill(WebTests.authcode)
                 page.locator('#login-form button').click()
                 page.wait_for_function('() => state.reader?.ready&&state.reader.vocab', polling=100)
+                # A full long result arrives while the progress card is docked.
+                explain(page, mobile, 3)
+                expect(page.locator('.sheet-wait-status')).to_have_text('等待模型响应')
+                article_y = page.evaluate('scrollY')
+                jobs['sentence-1'].update(state='done', result=RESULT)
+                expect(page.locator('#sheet-content')).to_contain_text('OLD_TRANSLATION')
+                expect_sheet_start(page)
+                assert abs(page.evaluate('scrollY') - article_y) < 2
+                # Reusing the shared dialog must not retain its old bottom offset.
+                page.locator('#sheet').evaluate('node=>node.scrollTop=node.scrollHeight')
+                assert page.locator('#sheet').evaluate('node=>node.scrollTop') > 0
+                page.locator('#sheet-close').click()
+                explain(page, mobile, 3)
+                expect(page.locator('#sheet-content')).to_contain_text('OLD_TRANSLATION')
+                expect_sheet_start(page)
+                assert len(calls) == 1, 'Reopened explanation reuses the saved result'
+                page.locator('#sheet-close').click()
+                calls.clear();jobs.clear()
                 explain(page, mobile)
                 expect(page.locator('#sheet-wait')).to_be_visible()
                 expect(page.locator('.sheet-wait-status')).to_have_text('等待模型响应')
@@ -88,11 +115,18 @@ def main():
                 expect(page.locator('#sheet-content')).to_contain_text('EARLY_TRANSLATION')
                 headings = page.locator('#sheet-content .analysis-block h3').all_text_contents()
                 assert headings == ['语境与含义', '参考译文'], headings
+                jobs['sentence-1']['partial'] = dict(RESULT, context='EARLY_MEANING', translation='EARLY_TRANSLATION')
+                expect(page.locator('#sheet-content .vocab-word')).to_have_text('paper over')
+                expect_sheet_start(page)
+                page.locator('#sheet').evaluate('node=>node.scrollTop=180')
                 jobs['sentence-1'].update(state='done', result=RESULT)
                 expect(page.get_by_role('button', name='深度复核', exact=True)).to_be_enabled()
                 expect(page.locator('#sheet-wait')).to_have_count(0)
                 expect(page.locator('#sheet-content')).to_contain_text('OLD_TRANSLATION')
                 expect(page.locator('.analysis-component')).to_have_count(2)
+                page.wait_for_timeout(400)
+                assert page.locator('#sheet').evaluate('node=>node.scrollTop') > 0, 'Completion must preserve an already-open explanation being read'
+                page.locator('#sheet').evaluate('node=>node.scrollTop=0')
                 # Explicit review keeps the prior answer until full success.
                 page.get_by_role('button', name='深度复核', exact=True).click()
                 expect(page.locator('#sheet-wait')).to_be_visible()
@@ -117,6 +151,7 @@ def main():
                 expect(page.locator('#sheet')).to_be_visible()
                 expect(page.locator('#sheet-content')).to_contain_text('OLD_TRANSLATION')
                 assert len(calls) == 2, 'Failed review must not overwrite the local cache'
+                expect_sheet_start(page)
                 # Regeneration bypasses both saved answers and updates on success.
                 page.get_by_role('button', name='重新讲解', exact=True).click()
                 expect(page.locator('#sheet-wait')).to_be_visible()
