@@ -23,6 +23,7 @@ uploads/
 reading_history/
 article_states/
 article_tags/
+article_ratings/
 discussions/
 vocab/
 _test_artifacts/

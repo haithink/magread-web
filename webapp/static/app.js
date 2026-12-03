@@ -154,7 +154,7 @@ const cacheRequests=new Map();let cacheEpoch=0;
 const cacheable=path=>/^\/(library|reading-stats)(\?|$)/.test(path)||/^\/books\/[^/]+(?:\/articles\/\d+(?:\/vocab)?)?$/.test(path);
 const articleGroup=path=>path.match(/^\/books\/[^/]+\/articles\/\d+/)?.[0]||'';
 function cacheComparable(path,value){
-  if(articleGroup(path)===path){const {history,progressServerAt,readingTiming,state,...content}=value;return JSON.stringify(content);}
+  if(articleGroup(path)===path){const {history,progressServerAt,readingTiming,state,rating,...content}=value;return JSON.stringify(content);}
   return JSON.stringify(value);
 }
 function cacheNotice(message,refresh=true){
@@ -174,6 +174,7 @@ async function cachedRead(path,{fresh=false,onUpdate}={}){
         if(epoch===cacheEpoch&&state.reader&&baseFor(state.reader)===path&&state.reader.state!==value.state){
           setReaderState(state.reader,value.state);
         }
+        if(epoch===cacheEpoch&&state.reader&&baseFor(state.reader)===path)setReaderRating(state.reader,value.rating);
         if(record&&token===state.route&&cacheComparable(path,record.value)!==cacheComparable(path,value)){
           if(onUpdate)onUpdate(value);else cacheNotice('服务器有更新，刷新后查看；当前阅读位置保持不变。');
         }
@@ -247,8 +248,8 @@ async function api(path,options={}){
   if(options.method&&options.method!=='GET'&&!['/login','/logout'].includes(path)&&!path.startsWith('/settings/')){
     if(path==='/wordbook'||path.startsWith('/wordbook/'))await ReadingCache.remove(key=>key.startsWith('meaning:'));
     await staleReadingCache();
-    if(/^\/books\/[^/]+\/state$/.test(path)){
-      const bookPath=path.slice(0,-'/state'.length),reader=state.reader;
+    if(/^\/books\/[^/]+\/(state|articles\/\d+\/rating)$/.test(path)){
+      const bookPath=path.split(/\/state$|\/articles\//)[0],reader=state.reader;
       const parentPath=reader&&bookPath===`/books/${encodeURIComponent(reader.bookId)}`&&reader.parentBookId?`/books/${encodeURIComponent(reader.parentBookId)}`:null;
       await ReadingCache.remove(key=>key==='/library'||key===bookPath||key===parentPath);
     }
@@ -476,6 +477,60 @@ function showSheet(title, content, wait=null) {
   const selectionBar=$('#selection-tools');if(selectionBar)selectionBar.hidden=true;
   if(state.reader)clearReaderSelection(state.reader);
   return state.sheet;
+}
+function ratingLabel(rating){return rating?'评分 '+'★'.repeat(rating):'给文章评分';}
+function setReaderRating(reader,rating){
+  reader.rating=rating||null;
+  if(state.reader!==reader)return;
+  const control=$('#reader-rating');if(!control)return;
+  control.textContent=ratingLabel(reader.rating);
+  control.hidden=reader.state!=='read'&&!reader.rating;
+  control.setAttribute('aria-label',reader.rating?`文章评分 ${reader.rating} / 5 星，点击修改`:'给文章评分');
+}
+function articleRatingSheet({bookId,index,title,rating=null,parentBookId=null,onSaved=()=>{}}){
+  let selected=rating||0;
+  const descriptions=['选择星星，记录这篇文章带给你的收获','不太喜欢','一般','还不错','很喜欢','值得重读'];
+  const hint=el('p',{class:'rating-hint',role:'status','aria-live':'polite'},descriptions[selected]);
+  const group=el('div',{class:'rating-stars',role:'radiogroup','aria-label':'文章评分，最低 1 星，最高 5 星'});
+  const save=el('button',{type:'submit',class:'primary',disabled:!selected},'保存评分');
+  const skip=button('暂不评分',()=>closeSheet(),'rating-skip');
+  const error=el('p',{class:'error',role:'alert',hidden:true});
+  function choose(value){
+    selected=value;hint.textContent=`${value} 星 · ${descriptions[value]}`;save.disabled=false;
+    for(const choice of group.children)choice.classList.toggle('filled',Number($('input',choice).value)<=selected);
+  }
+  for(let value=1;value<=5;value++){
+    const input=el('input',{type:'radio',name:'article-rating',value,class:'sr-only','aria-label':`${value} 星`,checked:value===selected});
+    input.onchange=()=>choose(value);
+    group.append(el('label',{class:'rating-choice'+(value<=selected?' filled':'')},input,el('span',{'aria-hidden':'true'},'★')));
+  }
+  const form=el('form',{class:'article-rating'},
+    el('div',{class:'rating-complete','aria-hidden':'true'},'✓'),
+    el('p',{class:'rating-intro'},'读完啦，这篇文章怎么样？'),
+    el('p',{class:'rating-article-title'},title),group,hint,error,
+    el('div',{class:'rating-actions'},save,skip),
+    el('p',{class:'rating-note'},'评分仅供自己参考，可随时修改。'));
+  form.onsubmit=async event=>{
+    event.preventDefault();if(!selected||save.disabled)return;
+    save.disabled=true;skip.disabled=true;error.hidden=true;
+    for(const input of group.querySelectorAll('input'))input.disabled=true;
+    save.textContent='正在保存…';
+    try{
+      const path=`/books/${encodeURIComponent(bookId)}/articles/${index}`;
+      const result=await api(path+'/rating',{method:'POST',data:{rating:selected}});
+      const cached=await ReadingCache.get(path);
+      if(cached)await ReadingCache.put(path,{...cached.value,rating:result.rating},{...cached,checked:0});
+      if(parentBookId)await ReadingCache.remove(key=>key===`/books/${encodeURIComponent(parentBookId)}`);
+      await onSaved(result.rating);
+      if(sheet===state.sheet){closeSheet();toast('评分已保存');}
+    }catch(failure){if(sheet===state.sheet){error.textContent=failure.message;error.hidden=false;}}
+    finally{
+      save.disabled=false;skip.disabled=false;save.textContent='保存评分';
+      for(const input of group.querySelectorAll('input'))input.disabled=false;
+    }
+  };
+  const sheet=showSheet('文章评分',form);
+  if(selected)choose(selected);
 }
 $('#sheet-close').before(el('button',{id:'sheet-background',type:'button',hidden:true,onclick:()=>dockSheet(state.sheet)},'继续阅读'));
 $('#sheet-close').onclick = closeSheet;
@@ -930,13 +985,23 @@ async function digestPage(bookId,token) {
     };
     const sheet=showSheet('编辑文章标签',form);input.focus();
   };
+  const rateArticle=a=>articleRatingSheet({bookId:a.bookId||bookId,index:a.articleIndex??a.index,
+    title:a.titleEn,rating:a.rating,parentBookId:bookId,onSaved:async rating=>{
+      a.rating=rating;
+      await ReadingCache.put('/books/'+encodeURIComponent(bookId),data);
+      if(token!==state.route)return;
+      const control=$('.article-rating-button',cards.get(a.index));control.textContent=ratingLabel(rating);
+      control.setAttribute('aria-label',`文章评分 ${rating} / 5 星，点击修改`);
+    }});
   const stateSelect=(a)=>{
     const select=el('select',{'aria-label':'文章标记'},...Object.entries(labels).map(([k,v])=>el('option',{value:k},v)));
     select.value=a.state;
     select.onchange=action(async()=>{const previous=a.state;select.disabled=true;
       try{await api(`/books/${encodeURIComponent(a.bookId||bookId)}/state`,{method:'POST',data:{articleIndex:a.articleIndex??a.index,state:select.value}});a.state=select.value;
         await ReadingCache.put('/books/'+encodeURIComponent(bookId),data);await ReadingCache.remove(key=>key==='/library');
-        $('.state-pill',cards.get(a.index)).textContent=labels[a.state];render();}
+        $('.state-pill',cards.get(a.index)).textContent=labels[a.state];
+        $('.article-rating-button',cards.get(a.index)).hidden=a.state!=='read'&&!a.rating;render();
+        if(a.state==='read'&&previous!=='read'&&token===state.route)rateArticle(a);}
       catch(error){select.value=previous;throw error;}finally{select.disabled=false;}
     });return select;
   };
@@ -948,7 +1013,11 @@ async function digestPage(bookId,token) {
       el('p',{},a.summaryZh||'这篇文章尚未生成摘要，可以直接打开原文阅读。'),
       a.earlierOccurrence?el('a',{class:'duplicate-source',href:linkFor(a.earlierOccurrence.bookId,a.earlierOccurrence.articleIndex)},
         '更早收录于 '+a.earlierOccurrence.fileName.replace(/\.(epub|pdf)$/i,'')+' ↗'):null,
-      el('div',{class:'card-bottom'},stateSelect(a),button('标签',()=>editTags(a),'edit-tags'),el('a',{href:articleLink(a)},a.history?`继续阅读 ${Math.round(a.history.progress*100)}% →`:'打开文章 →')));
+      el('div',{class:'card-bottom'},stateSelect(a),button('标签',()=>editTags(a),'edit-tags'),
+        el('button',{type:'button',class:'article-rating-button',onclick:()=>rateArticle(a),
+          hidden:a.state!=='read'&&!a.rating,
+          'aria-label':a.rating?`文章评分 ${a.rating} / 5 星，点击修改`:'给文章评分'},ratingLabel(a.rating)),
+        el('a',{href:articleLink(a)},a.history?`继续阅读 ${Math.round(a.history.progress*100)}% →`:'打开文章 →')));
     cards.set(a.index,card);
   }
   const tabButtons=new Map();for(const [key,label] of [['all','全部'],...Object.entries(labels)]){
@@ -1150,6 +1219,7 @@ function setReaderState(reader,value){
   if(state.reader!==reader)return;
   const read=value==='read';
   const mark=$('#reader-mark-read');if(mark)mark.textContent=read?'已读 ✓':'标记已读';
+  setReaderRating(reader,reader.rating);
   if(read)flushReadingClock(reader);
 }
 function updateReadingClockControl(reader){
@@ -1700,6 +1770,11 @@ async function readerPage(bookId,index,token,startParagraph=null) {
   highlightToggle.setAttribute('aria-pressed',String(reader.vocabHighlightEnabled));
   highlightToggle.title='用浅绿色背景标出本文词表中的生词和短语，可随时关闭；不额外生成词表。';
   const pointToggle=button('切换为系统选文',()=>{},'touch-mode-toggle');pointToggle.id='touch-mode-toggle';
+  const rateArticle=()=>articleRatingSheet({bookId,index,title:data.article.title,rating:reader.rating,
+    parentBookId:data.parentBookId,onSaved:rating=>setReaderRating(reader,rating)});
+  const ratingButton=button(ratingLabel(reader.rating),rateArticle,'article-rating-button');ratingButton.id='reader-rating';
+  ratingButton.hidden=reader.state!=='read'&&!reader.rating;
+  ratingButton.setAttribute('aria-label',reader.rating?`文章评分 ${reader.rating} / 5 星，点击修改`:'给文章评分');
   const more=button('更多',()=>{
     const open=tools.classList.toggle('options-open');more.setAttribute('aria-expanded',String(open));
   },'reader-more-toggle');more.id='reader-more-toggle';more.setAttribute('aria-expanded','false');more.setAttribute('aria-controls','reader-options');
@@ -1708,14 +1783,16 @@ async function readerPage(bookId,index,token,startParagraph=null) {
     button('与 AI 讨论',action(()=>discussionSheet(reader))),more),
     el('div',{class:'reader-options',id:'reader-options'},
     el('button',{type:'button',id:'reader-mark-read',onclick:action(async event=>{
+      if(reader.state==='read'){rateArticle();return;}
       const target=event.target.closest('button');target.disabled=true;
       readingClockTick(reader);reader.markingRead=true;readingClockTick(reader);flushReadingClock(reader);
       try{await api(`/books/${encodeURIComponent(bookId)}/state`,{method:'POST',data:{articleIndex:index,state:'read'}});
         setReaderState(reader,'read');
         const cached=await ReadingCache.get(path);
         if(cached)await ReadingCache.put(path,{...cached.value,state:'read'},{...cached,checked:0});
-        toast('已计入全局已读统计');}finally{reader.markingRead=false;readingClockTick(reader);target.disabled=false;}
+        if(state.reader===reader)rateArticle();}finally{reader.markingRead=false;readingClockTick(reader);target.disabled=false;}
     })},data.state==='read'?'已读 ✓':'标记已读'),
+    ratingButton,
     button('查找',()=>{findRow.hidden=!findRow.hidden;if(!findRow.hidden){tools.classList.remove('options-open');more.setAttribute('aria-expanded','false');find.focus();}}),highlightToggle,pointToggle,
     el('span',{class:'grow'}),button('A−',()=>resizeReader(reader,-1)),button('A+',()=>resizeReader(reader,1)),
     el('a',{href:`/api/books/${encodeURIComponent(bookId)}/file`,target:'_blank',rel:'noopener'},data.ext==='pdf'?'原版 PDF ↗':'下载 EPUB ↗')),

@@ -31,6 +31,7 @@ def main():
                 page.on('request', lambda req:api_calls.append(req.url) if '/api/' in req.url else None)
                 page.goto(base+'/#/book/new')
                 page.locator('#password').fill(WebTests.authcode); page.locator('#login-form button').click()
+                page.get_by_role('button', name='全部 2', exact=True).click()
                 expect(page.locator('.article-card')).to_have_count(2)
                 # Optional publication provenance must leave no literal null text in the page.
                 assert page.locator('#app').evaluate('''node => [...node.childNodes]
@@ -47,6 +48,7 @@ def main():
                 duplicate_card = page.locator('.book-card').filter(has=page.locator('a[href="#/book/all_dup"]'))
                 expect(duplicate_card.locator('.count')).to_have_text('0 篇文章 · 未读 0 篇 · 本期均为重复文章')
                 current_card.locator('.cover-link').click()
+                page.get_by_role('button', name='全部 2', exact=True).click()
                 expect(page.locator('.article-card')).to_have_count(2)
                 before = len(api_calls)
                 check.tap() if mobile else check.check()
@@ -70,6 +72,7 @@ def main():
                 self_count = len(api_calls)
                 assert self_count == before, (before,self_count,api_calls)
                 page.locator('.card-bottom select').select_option('read')
+                page.locator('.article-rating').get_by_role('button',name='暂不评分').click()
                 expect(page.locator('.article-card')).to_have_count(0)
                 page.get_by_role('button', name='已读 2', exact=True).click()
                 expect(page.locator('.article-card')).to_have_count(2)
@@ -82,6 +85,7 @@ def main():
                 page.locator('.card-bottom a[href="#/read/new/1"]').click()
                 expect(page.locator('.reader-head h1')).to_have_text('A new story')
                 page.goto(base+'/#/book/new')
+                page.get_by_role('button', name='全部 2', exact=True).click()
                 expect(page.locator('.article-card')).to_have_count(2)
                 expect(page.locator('#show-duplicate-articles')).not_to_be_checked()
                 page.locator('#show-duplicate-articles').check()

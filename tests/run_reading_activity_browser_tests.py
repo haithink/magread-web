@@ -226,6 +226,7 @@ def main():
                     held.pop().continue_()
                     expect(page.locator('#reader-reading-time')).to_contain_text('已读停计时')
                     page.unroute('**/api/books/sample/state')
+                    page.locator('.article-rating').get_by_role('button',name='暂不评分').click()
                     expect(timer).to_be_enabled()
                     expect(timer).to_have_text('继续计时')
                     page.wait_for_function('() => ReadingSync.pending()===0')

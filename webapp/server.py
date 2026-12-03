@@ -31,6 +31,7 @@ from webapp.diagnostics import Diagnostics, clean_event
 from webapp import word_meaning
 from webapp import article_duplicates
 from webapp import article_tags
+from webapp import article_ratings
 from webapp import podcasts
 from webapp import podcast_covers
 from webapp import podcast_library
@@ -645,9 +646,10 @@ def create_app(allowed_hosts=(), secure_cookie=False, https_hosts=(), cloudflare
         summaries = {a['index']: a for a in (store.load_digest(book_id) or {}).get('articles', [])}
         states, history = store.load_article_states(book_id), store.load_reading_history(book_id)
         tags = article_tags.load(book_id)
+        ratings = article_ratings.load(book_id)
         items = [dict(index=a['index'], titleEn=a['title'], titleZh=summaries.get(a['index'], {}).get('titleZh', ''),
             summaryZh=summaries.get(a['index'], {}).get('summaryZh', ''),
-            tags=tags.get(str(a['index']), []),
+            tags=tags.get(str(a['index']), []), rating=ratings.get(str(a['index'])),
             state=states.get(str(a['index']), 'unread'), history=history.get(str(a['index'])),
             earlierOccurrence=duplicates.get(a['index'])) for a in content['articles']]
         digest = store.load_digest(book_id) or {}
@@ -677,6 +679,14 @@ def create_app(allowed_hosts=(), secure_cookie=False, https_hosts=(), cloudflare
             reading_stats.mark_web(meta, art, data.get('state') == 'read')
         return jsonify(states=result)
 
+    @app.post('/api/books/<book_id>/articles/<int:index>/rating')
+    def save_rating(book_id, index):
+        meta, art = article(book_id, index)
+        rating = payload().get('rating')
+        with data_lock:
+            saved = article_ratings.save(meta['id'], art['index'], rating)
+        return jsonify(rating=saved)
+
     @app.get('/api/books/<book_id>/articles/<int:index>')
     def read(book_id, index):
         meta, art = article(book_id, index)
@@ -691,7 +701,8 @@ def create_app(allowed_hosts=(), secure_cookie=False, https_hosts=(), cloudflare
             parentBookId=podcast_library.parent_id(meta),
             readingTiming=reading_activity.article_timing(book_id,index),
             wordCount=len(gen._TOKEN.findall(' '.join(art['paragraphs']))),
-            state=store.load_article_states(book_id).get(str(index), 'unread'))
+            state=store.load_article_states(book_id).get(str(index), 'unread'),
+            rating=article_ratings.load(book_id).get(str(index)))
 
     @app.get('/api/books/<book_id>/articles/<int:index>/progress')
     def read_progress(book_id, index):

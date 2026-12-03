@@ -116,6 +116,7 @@ def main():
                     # Explicit completion always credits all 3,000 words at top.
                     reader_button(page, '标记已读').click()
                     expect(page.locator('#reader-reading-time')).to_contain_text('已读停计时')
+                    page.locator('.article-rating').get_by_role('button',name='暂不评分').click()
                     jump(True);jump(False)
                     report = page.request.get('/api/reading-stats').json()
                     assert report['articleCount'] == 1

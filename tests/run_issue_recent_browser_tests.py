@@ -106,6 +106,7 @@ def main():
                 # Read and uninteresting items immediately leave recent reading.
                 card=page.locator('.article-card').filter(has=page.get_by_role('heading',name=titles[4],exact=True))
                 card.get_by_role('combobox',name='文章标记').select_option('read')
+                page.locator('.article-rating').get_by_role('button',name='暂不评分').click()
                 expect(card).to_have_count(0)
                 expect(recent.locator('.count')).to_have_text('本刊 · 6 篇')
                 recent.get_by_role('button',name='更多',exact=True).click()

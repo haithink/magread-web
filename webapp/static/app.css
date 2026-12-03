@@ -156,3 +156,26 @@ body:has(#sheet-wait:not([hidden])) #jobbar{display:none}
 .import-result-list{max-height:350px;overflow:auto;overscroll-behavior:contain;border:1px solid var(--line);border-radius:9px}.import-result{display:flex;gap:14px;align-items:baseline;justify-content:space-between;padding:11px 13px;border-bottom:1px solid var(--line)}
 .import-result:last-child{border-bottom:0}.import-result>div{min-width:0}.import-result strong{font-size:13px;font-weight:500;overflow-wrap:anywhere}.import-result small{display:block;font-size:11px;overflow-wrap:anywhere}.import-result-state{white-space:nowrap;font-size:12px;color:var(--muted)}
 .import-result[data-status=added] .import-result-state{color:var(--green)}.import-result[data-status=failed] .import-result-state{color:#a14d3d}#import-status-button{font-size:12px;white-space:nowrap}
+
+/* A compact, touch-friendly review card shared by the reader and directory. */
+#sheet:has(.article-rating){width:440px;max-width:calc(100% - 32px);border-radius:22px}
+#sheet:has(.article-rating) .sheet-head{padding:18px 22px 14px}
+#sheet:has(.article-rating) .sheet-head .eyebrow{display:none}
+#sheet:has(.article-rating) .sheet-head h2{font-size:18px;margin:0}
+#sheet:has(.article-rating) #sheet-content{padding:24px}
+.article-rating{text-align:center;font-family:var(--sans)}
+.rating-complete{display:grid;place-items:center;margin:0 auto 16px;width:44px;height:44px;border-radius:50%;background:#e5edde;color:var(--green);font-size:24px}
+.rating-intro{margin:0 0 10px;font-size:19px;font-weight:600;color:var(--ink)}
+.rating-article-title{margin:0 auto;color:var(--muted);font:15px/1.6 var(--serif);overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+.rating-stars{display:flex;justify-content:center;gap:8px;margin:22px 0 8px}
+.rating-choice{position:relative;display:grid;place-items:center;min-width:44px;min-height:48px;cursor:pointer;border-radius:9px;color:#d2d6cd;touch-action:manipulation}
+.rating-choice>span{font:42px/1 Arial,sans-serif;transition:color .12s,transform .12s}
+.rating-choice.filled{color:#c18a24}.rating-choice:hover>span{transform:scale(1.1)}
+.rating-choice:focus-within{outline:2px solid var(--green);outline-offset:3px}
+.rating-choice:has(input:disabled){cursor:wait;opacity:.65}
+.rating-hint{min-height:22px;margin:8px 0 22px;font-size:13px;line-height:1.7;color:var(--muted)}
+.rating-actions{display:grid;gap:8px}.rating-actions button{min-height:46px;border-radius:12px;font-size:14px}
+.rating-actions .rating-skip{border-color:transparent;background:transparent;color:var(--muted)}
+.rating-note{font-size:11px;line-height:1.7;margin:14px 0 0;color:var(--muted)}
+.article-rating .error{text-align:left}.card-bottom .article-rating-button{font-size:11px;padding:4px 8px;background:transparent;border-color:transparent;color:#946819}
+@media(max-width:600px){.card-bottom .article-rating-button{min-height:44px}.rating-stars{gap:5px}}

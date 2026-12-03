@@ -2,7 +2,7 @@
 from pathlib import Path
 
 from kandu import core_parsers as store
-from webapp import podcasts, article_tags
+from webapp import podcasts, article_tags, article_ratings
 
 
 PREFIX = 'podcast-series-'
@@ -53,6 +53,7 @@ def directory(meta):
             transcriptType=episode.get('transcriptType', 'official'),
             sourceUrl=episode.get('sourceUrl', ''),
             tags=article_tags.load(episode['id']).get('0', []),
+            rating=article_ratings.load(episode['id']).get('0'),
             state=store.load_article_states(episode['id']).get('0', 'unread'),
             history=store.load_reading_history(episode['id']).get('0'), earlierOccurrence=None))
     return items

@@ -103,6 +103,8 @@ def main():
                 expect(page.locator('.article-card')).to_have_count(1)
                 expect(page.locator('.article-card p')).to_contain_text('嘉宾讨论科学')
                 page.get_by_role('combobox', name='文章标记').select_option('read')
+                if not mobile:  # The second pass retains the first pass's read mark.
+                    page.locator('.article-rating').get_by_role('button',name='暂不评分').click()
                 expect(page.locator('.state-pill')).to_have_text('已读')
                 page.locator('.card-bottom a').click()
                 expect(page.locator('.reader-head h1')).to_have_text('#2 · A conversation')
