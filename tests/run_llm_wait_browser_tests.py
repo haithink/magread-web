@@ -182,8 +182,18 @@ def main():
                 expect(page.locator('#sheet')).to_be_visible()
                 expect(page.locator('.answer-text')).to_have_text('A saved discussion answer.')
                 page.locator('#sheet-close').click()
-                # Error, stopped and disconnected jobs must leave no stuck wait card.
-                for terminal in ['error','stopped','disconnect']:
+                # A transient polling failure keeps the task alive and resumes
+                # the same job; it must never submit another model request.
+                analyze(page);job_id=submissions[-1][0];submitted=len(submissions)
+                jobs[job_id]['state']='disconnect'
+                expect(page.locator('.sheet-wait-status')).to_contain_text('正在重新连接')
+                jobs[job_id]['state']='done'
+                expect(page.locator('#sheet')).to_be_visible()
+                expect(page.locator('.analysis-sentence')).to_be_visible()
+                assert len(submissions)==submitted
+                page.locator('#sheet-close').click()
+                # Model errors/stops remain terminal and leave no stuck wait.
+                for terminal in ['error','stopped']:
                     analyze(page);jobs[submissions[-1][0]]['state']=terminal
                     expect(wait).to_have_count(0);expect(page.locator('#sheet')).to_be_visible()
                     expect(page.locator('#sheet-content .error')).to_be_visible();page.locator('#sheet-close').click()

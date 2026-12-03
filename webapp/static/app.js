@@ -106,23 +106,45 @@ function toast(text) {
   $('#toast').textContent = text; $('#toast').hidden = false;
   clearTimeout(toastTimer); toastTimer = setTimeout(() => $('#toast').hidden = true, 4500);
 }
-async function networkApi(path, {method = 'GET', data, form, keepalive = false, uploadSize, etag='', metadata=false} = {}) {
+async function networkApi(path, options={}) {
+  const retries=options.retries??((options.method||'GET')==='GET'?2:0);
+  for(let attempt=0;;attempt++){
+    try{return await networkRequest(path,options);}
+    catch(error){
+      if(!error.transient||attempt>=retries)throw error;
+      await new Promise(resolve=>setTimeout(resolve,500*2**attempt));
+    }
+  }
+}
+async function networkRequest(path, {method = 'GET', data, form, keepalive = false, uploadSize, etag='', metadata=false, timeoutMs=20_000} = {}) {
   const headers = {};
   if(etag)headers['If-None-Match']=etag;
   if(uploadSize!==undefined)headers['X-Upload-Size']=String(uploadSize);
   if (method !== 'GET') headers['X-CSRF-Token'] = state.csrf;
   if (data !== undefined) headers['Content-Type'] = 'application/json';
-  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),20_000);
+  const controller=new AbortController();let timedOut=false;
+  const timer=setTimeout(()=>{timedOut=true;controller.abort();},timeoutMs);
   let response,result;
   try{
     response = await fetch('/api' + path, {method, headers, credentials:'same-origin',signal:controller.signal,
       body:form || (data !== undefined ? JSON.stringify(data) : undefined), keepalive});
     if(response.status===304)return {unchanged:true};
-    result = await response.json();
+    // Cloudflare/network error pages may be HTML rather than API JSON.
+    try{result=await response.json();}
+    catch(error){if(response.ok||error.name==='AbortError'||timedOut)throw error;result={};}
+  }catch(cause){
+    if(timedOut||cause.name==='AbortError'||cause.name==='TypeError'){
+      const error=new Error(timedOut?'连接服务器超时，请检查网络后重试。':'与服务器的连接暂时中断，请检查网络后重试。');
+      error.name=timedOut?'TimeoutError':'Error';error.code=timedOut?'request_timeout':'network_unavailable';error.transient=true;
+      readerDiagnostics.error('page.error',error);
+      throw error;
+    }
+    throw cause;
   }finally{clearTimeout(timer);}
   if (!response.ok) {
     if (response.status === 401 && path !== '/login') {state.csrf='';cacheEpoch++;cacheRequests.clear();localReading.clear();ReadingSync.reset();ReadingCache.clear();showLogin();}
-    const error=new Error(result.error || '请求未完成');error.code=result.code;error.status=response.status;
+    const error=new Error(result.error || `服务器暂时无法响应（${response.status}），请稍后重试。`);error.code=result.code;error.status=response.status;
+    error.transient=[408,502,503,504,520,521,522,523,524,525,526,530].includes(response.status);
     if(error.code==='config_locked'&&location.hash==='#/settings')queueMicrotask(route);
     throw error;
   }
@@ -497,7 +519,10 @@ $('#jobbar').append(el('button',{id:'import-status-button',type:'button',hidden:
 async function runJob(path, data={}, onDone, onUpdate, onFailure) {
   const settled=path.endsWith('/generate-vocab')?pauseVocabularyGeneration(path):()=>{};
   try {
-    const {jobId}=await api(path,{method:'POST',data});
+    let response;
+    try{response=await api(path,{method:'POST',data,timeoutMs:60_000});}
+    catch(error){if(error.transient)error.message+='任务可能已提交，服务器仍会保存已生成的结果；请稍后重新打开查看。';throw error;}
+    const {jobId}=response;
     if(state.activeJobs.has(jobId))toast('这个任务已经在进行中');
     return watchJob(jobId,onDone,onUpdate,settled,onFailure);
   } catch(error) {settled();throw error;}
@@ -506,10 +531,14 @@ function watchJob(jobId,onDone,onUpdate,onSettled,onFailure) {
   if(!state.jobObservers.has(jobId))state.jobObservers.set(jobId,[]);
   state.jobObservers.get(jobId).push({onDone,onUpdate,onSettled,onFailure});
   if(state.activeJobs.has(jobId))return jobId;
-  const started=Date.now(); state.activeJobs.set(jobId,{status:'任务已提交'}); displayJobBar();
+  const started=Date.now();let failures=0,disconnectedAt=0;
+  state.activeJobs.set(jobId,{status:'任务已提交'}); displayJobBar();
   const poll=async()=>{
+    let received=false;
     try {
-      const job=await api('/jobs/'+jobId);
+      const job=await api('/jobs/'+jobId,{retries:0});
+      received=true;
+      failures=0;disconnectedAt=0;
       const elapsed=Math.round((Date.now()-started)/1000);
       state.activeJobs.set(jobId,{status:`${job.status} · ${elapsed} 秒`}); displayJobBar();
       for(const observer of state.jobObservers.get(jobId)||[])if(observer.onUpdate)observer.onUpdate(job);
@@ -525,6 +554,15 @@ function watchJob(jobId,onDone,onUpdate,onSettled,onFailure) {
       setTimeout(poll,650);
     } catch(error) {
       const observers=state.jobObservers.get(jobId)||[];
+      if(error.transient&&!received){
+        failures++;disconnectedAt ||= Date.now();
+        if(failures<=5&&Date.now()-disconnectedAt<90_000){
+          const status=`网络暂时不稳定，正在重新连接（第 ${failures} 次）· 后台任务继续执行`;
+          state.activeJobs.set(jobId,{status});displayJobBar();
+          for(const observer of observers)if(observer.onUpdate)observer.onUpdate({state:'running',status,reconnecting:true});
+          setTimeout(poll,Math.min(1000*2**(failures-1),8000));return;
+        }
+      }
       readerDiagnostics.error('page.error',error);
       state.activeJobs.delete(jobId);state.jobObservers.delete(jobId);
       for(const observer of observers)if(observer.onSettled)observer.onSettled();
@@ -1907,8 +1945,8 @@ async function lookupSelection(reader) {
   const cacheKey='meaning:'+JSON.stringify([baseFor(reader),reader.contentVersion,state.modelRevision,request]);
   const saved=await ReadingCache.get(cacheKey);
   let response;
-  try{response=saved?.value||await api(baseFor(reader)+'/lookup',{method:'POST',data:request});}
-  catch(error){if(sheet===state.sheet){output.replaceChildren(el('p',{class:'error'},error.message));finishSheetWait(sheet);}return;}
+  try{response=saved?.value||await api(baseFor(reader)+'/lookup',{method:'POST',data:request,timeoutMs:60_000});}
+  catch(error){if(sheet===state.sheet){output.replaceChildren(el('p',{class:'error'},error.message),button('重试查词',action(()=>{if(state.reader!==reader)return;state.selection={...chosen};return lookupSelection(reader);})));finishSheetWait(sheet);}return;}
   if(sheet!==state.sheet)return;
   const context=el('section',{class:'lookup-context','aria-live':'polite'});
   const details=el('details',{class:'lookup-dictionary'},el('summary',{},'词典 / 个人释义 · 已加入个人生词本'),
