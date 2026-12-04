@@ -51,7 +51,7 @@ def main():
                 expect(page.get_by_role('button', name='导入 / 更新最近 50 期', exact=True)).to_be_enabled(timeout=20000)
                 expect(page.locator('.podcast-status').first).to_contain_text('已完成')
                 page.get_by_role('button', name='关闭', exact=True).click()
-                expect(page.locator('.book-card')).to_have_count(2)
+                expect(page.locator('.publication-card')).to_have_count(2)
                 category = page.get_by_role('combobox', name='按刊物筛选')
                 category.select_option('Lex Fridman Podcast')
                 expect(page.locator('.book-card')).to_have_count(1)

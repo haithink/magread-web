@@ -179,3 +179,14 @@ body:has(#sheet-wait:not([hidden])) #jobbar{display:none}
 .rating-note{font-size:11px;line-height:1.7;margin:14px 0 0;color:var(--muted)}
 .article-rating .error{text-align:left}.card-bottom .article-rating-button{font-size:11px;padding:4px 8px;background:transparent;border-color:transparent;color:#946819}
 @media(max-width:600px){.card-bottom .article-rating-button{min-height:44px}.rating-stars{gap:5px}}
+
+.publication-grid{grid-template-columns:repeat(auto-fill,minmax(175px,1fr));gap:30px 25px;margin-top:6px}
+.publication-card{min-width:0;padding-bottom:8px}
+.publication-card h3{font-size:15px;line-height:1.5;margin:13px 0 5px;overflow-wrap:anywhere}
+.publication-card .count{font-size:11px;line-height:1.8}
+.publication-cover{border-radius:8px;outline:1px solid #183f3512;box-shadow:4px 4px 0 #e0e5d7,8px 8px 0 #edf0e7}
+.publication-folder-label{position:absolute;left:10px;bottom:10px;padding:5px 10px;border-radius:6px;background:#f9f7f1f2;color:var(--green);font-size:11px;font-weight:600;backdrop-filter:blur(8px)}
+.publication-open{display:inline-flex;align-items:center;min-height:36px;color:var(--green2);font-size:12px;font-weight:600}
+.publication-card a:focus-visible{outline:2px solid var(--green);outline-offset:4px;border-radius:5px}
+.issue-shelf{margin-top:22px}.issue-shelf>.empty{grid-column:1/-1}
+@media(max-width:600px){.publication-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:24px 16px}.publication-card .cover-link{height:210px}.publication-open{min-height:44px}.publication-card h3{font-size:14px}}

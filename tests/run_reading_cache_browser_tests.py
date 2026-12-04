@@ -35,13 +35,13 @@ def main():
                 page.add_init_script("addEventListener('unhandledrejection',e=>{window.unhandled=(window.unhandled||[]).concat(String(e.reason))})")
                 base=f'http://127.0.0.1:{server.server_port}'
                 page.goto(base+'/#/library');page.locator('#password').fill(WebTests.authcode);page.locator('#login-form button').click()
-                expect(page.locator('.book-card')).to_have_count(1)
+                expect(page.locator('.publication-card')).to_have_count(1)
                 page.wait_for_function('async() => !!await ReadingCache.get("cover:sample")')
                 page.wait_for_function('() => document.querySelector(".cover-link img").naturalWidth===32')
                 covers=[]
                 page.on('request',lambda request:covers.append(request.url) if request.url.endswith('/cover') else None)
                 page.evaluate('staleReadingCache()')
-                page.reload();expect(page.locator('.book-card')).to_have_count(1)
+                page.reload();expect(page.locator('.publication-card')).to_have_count(1)
                 page.wait_for_function('() => document.querySelector(".cover-link img").naturalWidth===32')
                 assert not covers,'Persisted covers must render without another request'
                 # An expired cover remains visible and validates via ETag; a
@@ -55,7 +55,7 @@ def main():
                     validators.append(route.request.headers.get('if-none-match'))
                     route.continue_()
                 page.route('**/api/books/sample/cover',unchanged_cover)
-                page.reload();expect(page.locator('.book-card')).to_have_count(1)
+                page.reload();expect(page.locator('.publication-card')).to_have_count(1)
                 page.wait_for_function('() => document.querySelector(".cover-link img").naturalWidth===32')
                 page.wait_for_function('async() => (await ReadingCache.get("cover:sample")).checked>Date.now()-30_000')
                 assert len(validators)==1 and validators[0],validators
@@ -109,7 +109,7 @@ def main():
                 # Offline navigation works within the loaded application, including
                 # paragraphs and progress; no general writes are silently queued.
                 context.set_offline(True)
-                page.evaluate("location.hash='#/library'");expect(page.locator('.book-card')).to_have_count(1)
+                page.evaluate("location.hash='#/library'");expect(page.locator('.publication-card')).to_have_count(1)
                 page.wait_for_function('() => document.querySelector(".cover-link img").naturalWidth===32')
                 page.evaluate("location.hash='#/book/sample'");expect(page.locator('.article-card')).to_have_count(1)
                 page.evaluate("location.hash='#/read/sample/0'");expect(page.locator('#vocab-button')).to_have_text('生词表 1')

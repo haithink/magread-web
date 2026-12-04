@@ -628,6 +628,24 @@ function watchJob(jobId,onDone,onUpdate,onSettled,onFailure) {
   poll(); return jobId;
 }
 
+const publicationLink=name=>'#/publication/'+encodeURIComponent(name);
+const isLibraryShelf=()=>!location.hash||location.hash==='#/library'||location.hash.startsWith('#/publication/');
+function sortedIssues(books){
+  return [...books].sort((a,b)=>a.sourceType==='podcast'&&b.sourceType==='podcast'?
+    b.episodeNumber-a.episodeNumber:b.fileName.localeCompare(a.fileName,undefined,{numeric:true}));
+}
+function libraryBookCard(book){
+  const isPodcast=book.sourceType==='podcast'||book.sourceType==='podcast-series';
+  const cover=book.cover?cachedCover(book):el('span',{class:'cover-placeholder'},book.publication);
+  const articleCount=book.articleCountKnown?`${book.articleCount} 篇文章`:'待解析文章';
+  const unreadCount=book.articleCountKnown?`未读 ${book.unreadCount} 篇`:null;
+  const summaryCount=book.articleCountKnown&&book.articleCount===0?'本期均为重复文章':book.summaryCount?`${book.summaryCount} 篇已有摘要`:'待生成摘要';
+  const href=`#/book/${encodeURIComponent(book.id)}`;
+  return el('article',{class:'book-card','data-book-id':book.id},el('a',{class:'cover-link',href},cover,
+    el('span',{class:'format-tag'},isPodcast?'PODCAST':book.ext.toUpperCase())),
+    el('h3',{},el('a',{href},book.title||book.fileName.replace(/\.(epub|pdf)$/i,''))),
+    el('div',{class:'count'},[articleCount,unreadCount,summaryCount,book.available?null:'原文件暂不可用'].filter(Boolean).join(' · ')));
+}
 async function library(token,{fresh=false}={}) {
   const [data,stats]=await Promise.all([api('/library',{fresh}),api('/reading-stats',{fresh})]); if(token!==state.route)return;
   for(const [path,history] of localReading){
@@ -644,7 +662,8 @@ async function library(token,{fresh=false}={}) {
   const content=el('div');
   state.pwaCleanup?.();
   const updateControl=window.KanduPWA?.updateControl();state.pwaCleanup=()=>updateControl?.cleanup();
-  content.append(heading('A WINDOW TO THE WORLD','我的阅读室',`${data.books.length} 本刊物 · 阅读结果集中保存，各设备接续阅读`,[
+  const publications=[...new Set(data.books.map(b=>b.publication))];
+  content.append(heading('A WINDOW TO THE WORLD','我的阅读室',`${publications.length} 类刊物 · ${data.books.length} 本 · 各设备接续阅读`,[
     updateControl,
     button('刊物来源',action(podcastSheet)),
     button('＋ 添加刊物',uploadSheet,'primary')
@@ -670,36 +689,53 @@ async function library(token,{fresh=false}={}) {
     };
     content.append(el('div',{class:'section-title'},el('h2',{},'继续阅读'),more),list); renderRecent();
   }
-  const search=el('input',{class:'search',type:'search',placeholder:'搜索刊名、期号…','aria-label':'搜索刊物'});
-  const publications=[...new Set(data.books.map(b=>b.publication))];
+  const search=el('input',{class:'search',type:'search',placeholder:'搜索刊名、期号，找到对应目录…','aria-label':'搜索刊物'});
   const select=el('select',{'aria-label':'按刊物筛选'},el('option',{value:''},'全部刊物'),...publications.map(p=>el('option',{value:p},p)));
   const result=el('div');
   function renderBooks() {
     const q=search.value.trim().toLowerCase();
-    const filtered=data.books.filter(b=>(b.fileName+' '+(b.title||'')).toLowerCase().includes(q)&&(!select.value||b.publication===select.value));
-    const groups=new Map(); filtered.forEach(b=>{if(!groups.has(b.publication))groups.set(b.publication,[]);groups.get(b.publication).push(b);});
+    const groups=new Map();for(const book of data.books){if(!groups.has(book.publication))groups.set(book.publication,[]);groups.get(book.publication).push(book);}
     result.querySelectorAll('img').forEach(img=>img.coverObserver?.disconnect());result.replaceChildren();
-    if(!filtered.length) result.append(empty(data.books.length?'没有匹配的刊物':'从一本刊物开始','添加 EPUB 或 PDF，已有摘要和词表会自动复用。'));
-    for(const [name,books] of groups) {
-      books.sort((a,b)=>a.sourceType==='podcast'&&b.sourceType==='podcast'?b.episodeNumber-a.episodeNumber:b.fileName.localeCompare(a.fileName,undefined,{numeric:true}));
-      const grid=el('div',{class:'book-grid'});
-      for(const book of books) {
-        const isPodcast=book.sourceType==='podcast'||book.sourceType==='podcast-series';
-        const cover=book.cover?cachedCover(book):isPodcast?
-          el('span',{class:'podcast-cover'},el('small',{},name.replace(/ Podcast$/i,'').toUpperCase()),el('strong',{},'#'+book.episodeNumber),el('span',{},'PODCAST'),el('small',{},book.publishedAt||'TRANSCRIPT')):el('span',{class:'cover-placeholder'},name);
-        const articleCount=book.articleCountKnown?`${book.articleCount} 篇文章`:'待解析文章';
-        const unreadCount=book.articleCountKnown?`未读 ${book.unreadCount} 篇`:null;
-        const summaryCount=book.articleCountKnown&&book.articleCount===0?'本期均为重复文章':book.summaryCount?`${book.summaryCount} 篇已有摘要`:'待生成摘要';
-        grid.append(el('article',{class:'book-card'},el('a',{class:'cover-link',href:`#/book/${encodeURIComponent(book.id)}`},cover,
-          el('span',{class:'format-tag'},isPodcast?'PODCAST':book.ext.toUpperCase())),
-          el('h3',{},el('a',{href:`#/book/${encodeURIComponent(book.id)}`},book.title||book.fileName.replace(/\.(epub|pdf)$/i,''))),
-          el('div',{class:'count'},[articleCount,unreadCount,summaryCount,book.available?null:'原文件暂不可用'].filter(Boolean).join(' · '))));
-      }
-      result.append(el('section',{class:'library-section'},el('div',{class:'section-title'},el('h2',{},name),el('span',{class:'count'},`${books.length} 本`)),grid));
+    const grid=el('div',{class:'publication-grid book-grid'});
+    for(const [name,items] of groups) {
+      if((select.value&&name!==select.value)||!items.some(b=>(name+' '+b.fileName+' '+(b.title||'')).toLowerCase().includes(q)))continue;
+      const books=sortedIssues(items),representative=books.find(b=>b.cover)||books[0];
+      const isPodcast=books.length===1&&books[0].sourceType==='podcast-series';
+      if(isPodcast){const card=libraryBookCard(books[0]);card.classList.add('publication-card');grid.append(card);continue;}
+      const unread=books.reduce((sum,b)=>sum+(b.unreadCount||0),0),unknown=books.some(b=>!b.articleCountKnown);
+      const href=publicationLink(name);
+      grid.append(el('article',{class:'publication-card','data-publication':name},
+        el('a',{class:'cover-link publication-cover',href,'aria-label':`浏览 ${name}，${books.length} 期刊物`},
+          representative.cover?cachedCover(representative):el('span',{class:'cover-placeholder'},name),
+          el('span',{class:'publication-folder-label'},`${books.length} 期刊物`)),
+        el('h3',{},el('a',{href},name)),el('div',{class:'count'},`${books.length} 期 · ${unknown?'已解析刊物':''}未读 ${unread} 篇`),
+        el('a',{class:'publication-open',href},'浏览各期 →')));
     }
+    if(!grid.children.length)result.append(empty(data.books.length?'没有匹配的刊物':'从一本刊物开始','添加 EPUB 或 PDF，已有摘要和词表会自动复用。'));
+    else result.append(grid);
   }
   search.oninput=renderBooks;select.onchange=renderBooks;
   content.append(el('div',{class:'filters'},search,select),result);view.replaceChildren(content);renderBooks();
+}
+
+async function publicationPage(name,token,{fresh=false}={}){
+  const data=await api('/library',{fresh});if(token!==state.route)return;
+  const books=sortedIssues(data.books.filter(book=>book.publication===name));
+  const search=el('input',{class:'search',type:'search',placeholder:'搜索本类刊物的期号、文件名…','aria-label':'搜索本类刊物'});
+  const count=el('span',{class:'count',role:'status','aria-live':'polite'});
+  const grid=el('div',{class:'book-grid issue-shelf'});
+  function render(){
+    grid.querySelectorAll('img').forEach(img=>img.coverObserver?.disconnect());
+    const q=search.value.trim().toLowerCase();
+    const filtered=books.filter(book=>(book.fileName+' '+(book.title||'')).toLowerCase().includes(q));
+    count.textContent=q?`找到 ${filtered.length} / ${books.length} 期`:`共 ${books.length} 期 · 从新到旧`;
+    grid.replaceChildren(...filtered.map(libraryBookCard));
+    if(!filtered.length)grid.append(empty(books.length?'没有匹配的刊物':'本类别暂无刊物',books.length?'试试其他期号或清空搜索。':'返回书库浏览其他类别。'));
+  }
+  view.replaceChildren(el('a',{class:'back',href:'#/library'},'← 全部刊物类别'),
+    heading('PUBLICATION ARCHIVE',name,`${books.length} 期刊物`,[button('＋ 添加刊物',uploadSheet,'primary')]),
+    el('div',{class:'filters'},search,count),grid);
+  search.oninput=render;render();
 }
 
 async function podcastSheet() {
@@ -750,7 +786,7 @@ function showImportBatch(batch) {
   const note=el('p',{class:'muted import-batch-note'});
   const list=el('div',{class:'import-result-list'});
   const content=el('section',{class:'form-stack import-batch'},summary,progress,note,list,
-    button('返回书库',action(async()=>{closeSheet();if(location.hash==='#/library'||!location.hash)await route({refresh:true});else location.hash='#/library';})));
+    button('返回书库',action(async()=>{closeSheet();if(isLibraryShelf())await route({refresh:true});else location.hash='#/library';})));
   const labels={pending:'等待中',running:'处理中',added:'已导入',skipped:'已跳过',failed:'失败'};
   const elements=batch.rows.map(row=>{
     const status=el('span',{class:'import-result-state'}),error=el('small',{class:'error',hidden:true});
@@ -781,7 +817,7 @@ async function finishImportBatch(batch) {
   batch.running=false;updateImportBatch(batch,'');
   const count=status=>batch.rows.filter(row=>row.status===status).length;
   await staleReadingCache().catch(()=>{});
-  if(!$('#sheet').open&&(location.hash==='#/library'||!location.hash))await route({refresh:true});
+  if(!$('#sheet').open&&isLibraryShelf())await route({refresh:true});
   toast(`导入完成：成功 ${count('added')}，跳过 ${count('skipped')}，失败 ${count('failed')}`);
 }
 function followLocalBatch(jobId,files) {
@@ -945,6 +981,9 @@ function issueRecentReading(articles,articleLink,isSeries) {
 }
 async function digestPage(bookId,token) {
   const data=await api('/books/'+encodeURIComponent(bookId));if(token!==state.route)return;
+  const shelf=await ReadingCache.get('/library');if(token!==state.route)return;
+  const shelfBook=shelf?.value?.books?.find(book=>book.id===bookId);
+  const parentPublication=shelfBook&&shelfBook.sourceType!=='podcast-series'?shelfBook.publication:null;
   for(const article of data.articles){
     const history=localReading.get(`/books/${encodeURIComponent(article.bookId||bookId)}/articles/${article.articleIndex??article.index}`);
     if(history&&history.lastReadAt>=(article.history?.lastReadAt||0)){article.history=history;}
@@ -1043,7 +1082,7 @@ async function digestPage(bookId,token) {
       empty('本期文章均已在更早刊物出现','勾选“显示重复文章”可查看原目录，摘要和阅读记录仍保留。'):empty('没有匹配的文章'));
   }
   q.oninput=render;showDuplicates.onchange=render;
-  view.replaceChildren(el('a',{href:'#/library',class:'back'},'← 我的书库'),
+  view.replaceChildren(el('a',{href:parentPublication?publicationLink(parentPublication):'#/library',class:'back'},parentPublication?'← '+parentPublication:'← 我的书库'),
     el('div',{class:'digest-head'},heading(isSeries?'PODCAST EPISODES':'ISSUE CONTENTS',data.title||data.fileName.replace(/\.(epub|pdf)$/i,''),issueCount,[
       button('生成 / 补缺摘要',action(()=>runJob(`/books/${encodeURIComponent(bookId)}/generate-digest`,{},()=>{if(token===state.route)route();})),'primary')
     ])),...(data.sourceUrl?[el('div',{class:'podcast-provenance'},el('a',{href:data.sourceUrl,target:'_blank',rel:'noopener noreferrer'},isSeries?'播客官网 ↗':data.transcriptType==='machine'?'官方节目 / 音频 ↗':'官方 Transcript ↗'),
@@ -2466,7 +2505,8 @@ async function route({refresh=false}={}) {
   const startParagraph=requestedParagraph!==null&&/^-?\d+$/.test(requestedParagraph)?Number(requestedParagraph):null;
   view.replaceChildren(el('div',{class:'loading'},'正在打开…'));window.scrollTo(0,0);
   try {
-    if(parts[0]==='book'&&parts[1])await digestPage(parts[1],token);
+    if(parts[0]==='publication'&&parts[1])await publicationPage(parts[1],token);
+    else if(parts[0]==='book'&&parts[1])await digestPage(parts[1],token);
     else if(parts[0]==='read'&&parts[1]&&/^\d+$/.test(parts[2]))await readerPage(parts[1],Number(parts[2]),token,startParagraph);
     else if(parts[0]==='wordbook')await wordbookPage(token);
     else if(parts[0]==='settings')await settingsPage(token);
