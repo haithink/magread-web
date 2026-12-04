@@ -551,7 +551,8 @@ def create_app(allowed_hosts=(), secure_cookie=False, https_hosts=(), cloudflare
                     saved = dict(saved, state='interrupted', status='上次导入已中断，再次导入可补缺')
                 items.append(dict(id=spec['id'], name=spec['name'], url=spec['url'], limit=spec['limit'],
                     defaultLimit=spec.get('defaultLimit', spec['limit']),
-                    transcription=bool(spec.get('transcription')), status=saved, jobId=job_id))
+                    transcription=bool(spec.get('transcription')), htmlTranscript=bool(spec.get('htmlTranscript')),
+                    status=saved, jobId=job_id))
         return jsonify(sources=items)
 
     @app.post('/api/podcast-sources/<source_id>/import')

@@ -754,7 +754,7 @@ async function podcastSheet() {
       status.textContent=(job.state==='done'?result.status:'')||job.status||result.status||'准备中';
       stop.disabled=!['queued','running'].includes(job.state||result.state);
       progress.max=Math.max(1,(result.total||source.limit)*2);
-      progress.value=(result.imported||0)+(result.existing||0)+(result.summaries||0)+(result.failures||[]).length;
+      progress.value=(result.imported||0)+(result.existing||0)+(result.summaries||0)+(result.failures||[]).length+2*(result.skipped||0);
       failures.replaceChildren(...(result.failures||[]).map(f=>el('p',{},`${f.stage==='summary'?'摘要':'Transcript'}待补缺：${f.title}。${f.message||''}`)));
     };
     const done=async job=>{if(sheet===state.sheet){render(job);start.disabled=false;}if(location.hash==='#/library'||!location.hash)await library(state.route,{fresh:true});};
@@ -772,7 +772,7 @@ async function podcastSheet() {
     start.disabled=running;
     body.append(el('section',{class:'podcast-source'},el('h3',{},source.name),
       el('a',{href:source.url,target:'_blank',rel:'noopener noreferrer',class:'duplicate-source'},'官方网站 ↗'),
-      el('p',{class:'count'},source.transcription?'本地音频转写，默认先导入 1 期；可选官网当前目录最近 3 或 9 期。首次需下载语音模型；正文标注机器转写，可能存在听写错误。':'首页只显示一个系列入口，使用官网封面。长篇摘要采用覆盖全文的分段摘录。'),
+      el('p',{class:'count'},source.transcription?'本地音频转写，默认先导入 1 期；可选官网当前目录最近 3 或 9 期。首次需下载语音模型；正文标注机器转写，可能存在听写错误。':source.htmlTranscript?'读取官网最新 50 期的 Transcript，无网页文字稿的节目自动跳过。BBC 文字稿可能经过编辑，并非逐字转录；只保存文字并生成摘要，不下载音视频。':'首页只显示一个系列入口，使用官网封面。长篇摘要采用覆盖全文的分段摘录。'),
       status,progress,failures,el('div',{class:'row'},source.transcription?count:null,start,stop)));
     if(running&&source.jobId)watchJob(source.jobId,done,render);
     render({status:source.status.status,result:source.status});

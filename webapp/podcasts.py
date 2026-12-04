@@ -15,7 +15,7 @@ import requests
 
 from kandu import core_config as config, core_gen as gen, core_llm as llm
 from kandu import core_parsers as store, core_prompts
-from webapp import podcast_covers, hidden_gems
+from webapp import podcast_covers, hidden_gems, bbc_english
 
 SOURCES = {'lex-fridman': dict(id='lex-fridman', name='Lex Fridman Podcast',
     url='https://lexfridman.com/podcast/', host='lexfridman.com', limit=50,
@@ -23,7 +23,11 @@ SOURCES = {'lex-fridman': dict(id='lex-fridman', name='Lex Fridman Podcast',
     'hidden-gems': dict(id='hidden-gems', name='Motley Fool Hidden Gems Investing',
         url='https://www.fool.com/podcasts/hidden-gems/', host='www.fool.com', limit=9, defaultLimit=1,
         transcription=True, coverHost='g.foolcdn.com',
-        coverUrl='https://g.foolcdn.com/misc-assets/logo-podcast-hidden-gems.png')}
+        coverUrl='https://g.foolcdn.com/misc-assets/logo-podcast-hidden-gems.png'),
+    'bbc-6-minute-english': dict(id='bbc-6-minute-english', name='BBC 6 Minute English',
+        url='https://www.bbc.co.uk/learningenglish/features/6-minute-english',
+        host='www.bbc.co.uk', limit=50, htmlTranscript=True, coverHost='ichef.bbci.co.uk',
+        coverUrl='https://ichef.bbci.co.uk/images/ic/640x640/p0hxqkd0.jpg')}
 SUMMARY_METHOD = 'whole-transcript-excerpts-v1'
 
 
@@ -93,6 +97,8 @@ def catalog(spec, html, limit):
     """The homepage also repeats selected episodes: use only its full episode list."""
     if spec['id'] == 'hidden-gems':
         return hidden_gems.catalog(spec, html, limit)
+    if spec['id'] == 'bbc-6-minute-english':
+        return bbc_english.catalog(spec, html, limit)
     soup = BeautifulSoup(html, 'html.parser')
     rows = soup.select('.episodes-all .episode-item')
     if not rows:
@@ -263,7 +269,11 @@ def validate_selection(spec, urls):
         url = checked_url(spec, url).rstrip('/')
         if spec['id'] == 'hidden-gems':
             hidden_gems.episode_url(spec, url)
-        if (spec['id'] != 'hidden-gems' and not url.endswith('-transcript')) or url in selected:
+        elif spec['id'] == 'bbc-6-minute-english':
+            bbc_english.episode_url(spec, url)
+        elif not url.endswith('-transcript'):
+            raise ValueError('Transcript 地址无效或重复')
+        if url in selected:
             raise ValueError('Transcript 地址无效或重复')
         selected.append(url)
     return selected
@@ -277,7 +287,7 @@ def import_source(source_id, limit, cfg, update, control, data_lock=None, lock_f
     if selected is not None:
         limit = len(selected)
     report = dict(sourceId=source_id, state='running', requested=limit, total=0,
-        imported=0, existing=0, summaries=0, failed=0, failures=[], books=[], startedAt=int(time.time()*1000))
+        imported=0, existing=0, summaries=0, failed=0, failures=[], skipped=0, books=[], startedAt=int(time.time()*1000))
 
     def progress(text, **values):
         report.update(values, status=text, updatedAt=int(time.time()*1000))
@@ -309,7 +319,8 @@ def import_source(source_id, limit, cfg, update, control, data_lock=None, lock_f
                     item = (hidden_gems.transcript(episode, control,
                         lambda **v:progress(f'第 {i+1}/{len(episodes)} 期 · '+v.get('status', '')))
                         if spec['id'] == 'hidden-gems' else
-                        transcript(episode, fetch_html(spec, episode['sourceUrl'], control)))
+                        (bbc_english.transcript if spec['id'] == 'bbc-6-minute-english' else transcript)(
+                            episode, fetch_html(spec, episode['sourceUrl'], control)))
                     path = config.app_dir() / 'books' / 'podcasts' / source_id / f'{episode["id"]}.epub'
                     write_epub(path, item, spec)
                     now = int(time.time()*1000)
@@ -323,6 +334,7 @@ def import_source(source_id, limit, cfg, update, control, data_lock=None, lock_f
                     store.ensure_content(meta)
                     store._atomic_json_write(store._cache_dir(meta['id'])/'podcast-source.json',
                         dict(sourceUrl=item['sourceUrl'], chapters=item['chapters'],
+                            transcriptNote=item.get('transcriptNote', ''),
                             transcriptType=meta['transcriptType'], transcriptionModel=meta['transcriptionModel'],
                             segments=item.get('transcriptionSegments', [])))
                     with data_lock if data_lock is not None else nullcontext():
@@ -334,6 +346,8 @@ def import_source(source_id, limit, cfg, update, control, data_lock=None, lock_f
                 report['books'].append(meta['id'])
             except llm.RequestCancelled:
                 raise
+            except bbc_english.TranscriptUnavailable:
+                report['skipped'] += 1
             except Exception as error:
                 report['failures'].append(dict(title=episode['title'], stage='transcript',
                     message=(str(error) if spec['id'] == 'hidden-gems' and isinstance(error, ValueError)
@@ -354,7 +368,8 @@ def import_source(source_id, limit, cfg, update, control, data_lock=None, lock_f
                 report['failures'].append(dict(title=meta['title'], stage='summary',
                     message='摘要未生成，可补缺或切换模型', bookId=meta['id']))
             progress(f'整期摘要已处理 {i+1}/{len(ready)}', failed=len(report['failures']))
-        progress(f'已完成：新增 {report["imported"]} 期 · 摘要 {report["summaries"]} 期 · 待补缺 {report["failed"]} 期',
+        progress(f'已完成：新增 {report["imported"]} 期 · 摘要 {report["summaries"]} 期 · 待补缺 {report["failed"]} 期'
+            + (f' · 无文字稿跳过 {report["skipped"]} 期' if report['skipped'] else ''),
             state='done', finishedAt=int(time.time()*1000))
         return report
     except llm.RequestCancelled:
