@@ -40,7 +40,7 @@ body:has(#sheet-wait:not([hidden])) #jobbar{display:none}
 
 .chart-compare{display:flex;align-items:center;gap:7px;font-size:11px;margin:0 0 9px}.chart-compare input{padding:0;accent-color:var(--green)}.chart-legends [hidden]{display:none!important}
 
-/* Annual contribution calendar: square days, Sunday-first weeks, local data. */
+/* Annual contribution calendar: square days, Monday-Sunday weeks, local data. */
 .reading-calendar{--heatmap-size:13px;--heatmap-gap:4px;margin:18px 0 0;padding:24px 26px;background:var(--card)}
 .calendar-heading{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;margin-bottom:22px}
 .reading-calendar h3{font-size:18px;margin-bottom:5px}.calendar-summary{margin:0;font-size:13px;color:var(--green2)}
@@ -59,6 +59,11 @@ body:has(#sheet-wait:not([hidden])) #jobbar{display:none}
 .calendar-footer{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin:4px 0 0 43px}
 .calendar-date-range{font-size:11px;color:var(--muted)}.reading-calendar .heatmap-legend{display:flex;align-items:center;gap:5px;font-size:11px;color:var(--muted)}
 .calendar-scroll-hint{display:none;font-size:10px;color:var(--muted)}
+.calendar-weekly{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:16px;margin:18px 0 0 43px;padding:16px 0 0;border-top:1px solid var(--line)}
+.calendar-weekly label{display:grid;gap:7px;font-size:11px;color:var(--muted);min-width:0;max-width:100%}.calendar-weekly select{font-size:12px;max-width:100%;min-height:44px}
+.calendar-week-summary{display:grid;gap:4px}.calendar-week-label{font-size:11px;color:var(--muted)}.calendar-week-total{font-size:24px;color:var(--green);font-variant-numeric:tabular-nums}.calendar-week-summary .count{font-size:11px;line-height:1.7}
+.reading-calendar .calendar-selected-week{box-shadow:0 0 0 1px #617f6877}
+@media(max-width:600px){.calendar-weekly{margin-left:0;gap:12px}.calendar-weekly label{width:100%}.calendar-weekly select{width:100%}.calendar-week-summary{grid-template-columns:auto auto;align-items:baseline;column-gap:14px}.calendar-week-summary .count{grid-column:1/-1}}
 .reading-calendar .reading-chart-detail{margin:14px 0 0 43px;min-height:22px;font-size:12px;line-height:1.8}
 .reading-insights-grid:has(>.reading-source-distribution:only-child){grid-template-columns:1fr}.reading-source-distribution:only-child>div:last-child{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:32px}
 @media(max-width:600px){.reading-calendar{padding:18px 14px;--heatmap-size:14px}.calendar-heading{gap:8px;margin-bottom:16px}.calendar-summary{font-size:12px}.calendar-summary .count{display:block;margin:4px 0 0}.reading-calendar .heatmap-layout{grid-template-columns:26px minmax(0,1fr);gap:5px}.calendar-footer{margin-left:34px;gap:8px}.calendar-date-range{font-size:10px}.calendar-scroll-hint{display:block}.reading-calendar .heatmap-legend{margin-left:auto}.reading-calendar .reading-chart-detail{margin-left:0;font-size:11px;min-height:40px}.reading-source-distribution:only-child>div:last-child{grid-template-columns:1fr}}

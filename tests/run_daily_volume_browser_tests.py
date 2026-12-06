@@ -71,12 +71,15 @@ def main():
                 expect(calendar.locator('.reading-heatmap button')).to_have_count(365)
                 expect(calendar.locator('.calendar-summary')).to_contain_text(f'{self_total:,} 词')
                 expect(calendar.locator('.heatmap-months')).to_contain_text('月')
-                # Sunday-first alignment and trailing placeholders keep actual
+                # Monday-first alignment and trailing placeholders keep actual
                 # dates in the right weekday; future squares are not clickable.
                 first_date=after['daily'][0]['date']
-                leading=(datetime.fromisoformat(first_date).weekday()+1)%7
+                leading=datetime.fromisoformat(first_date).weekday()
                 assert calendar.locator('.reading-heatmap button').first.evaluate('(cell)=>[...cell.parentElement.children].indexOf(cell)')==leading
-                expect(calendar.locator('.heatmap-weekdays')).to_have_text('周一周三周五')
+                expect(calendar.locator('.heatmap-weekdays')).to_have_text('周一周三周五周日')
+                current_week = after['weekly'][-1]
+                expect(calendar.get_by_role('combobox',name='选择阅读周')).to_have_value(current_week['startDate'])
+                expect(calendar.locator('.calendar-week-total')).to_have_text(f"{current_week['readWords']:,} 词")
                 cell.focus()
                 page.keyboard.press('ArrowLeft')
                 selected=(datetime.fromisoformat(today['date'])-timedelta(days=7)).date().isoformat()
@@ -90,6 +93,19 @@ def main():
                 expect(chart.get_by_role('slider')).to_have_attribute('max','6')
                 expect(calendar.locator('.reading-heatmap button')).to_have_count(365)
                 assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+                week_selector=calendar.get_by_role('combobox',name='选择阅读周')
+                first_week=after['weekly'][0]['startDate']
+                week_selector.select_option(first_week)
+                def refreshed_stats(route):
+                    response=route.fetch()
+                    value=response.json();value['analytics']['longestStreak']=987
+                    route.fulfill(response=response,json=value)
+                page.route('**/api/reading-stats?*',refreshed_stats)
+                page.evaluate("dispatchEvent(new CustomEvent('reading-synced',{detail:{path:'/books/sample/articles/0'}}))")
+                expect(calendar.locator('.calendar-summary')).to_contain_text('最长连续 987 天')
+                expect(calendar.get_by_role('combobox',name='选择阅读周')).to_have_value(first_week)
+                expect(page.get_by_role('combobox',name='图表日期范围')).to_have_value('7')
+                page.unroute('**/api/reading-stats?*',refreshed_stats)
                 # Old offline snapshots have no daily readWords field. They
                 # explicitly fall back to completed words until online refresh.
                 page.evaluate('''async () => {
@@ -120,7 +136,7 @@ def main():
                 preview=page.locator('.reading-calendar')
                 leap=preview.locator('[data-date="2024-02-29"]')
                 expect(leap).to_have_count(1)
-                assert leap.evaluate('(cell)=>[...cell.parentElement.children].indexOf(cell)%7')==4
+                assert leap.evaluate('(cell)=>[...cell.parentElement.children].indexOf(cell)%7')==3
                 expect(preview.locator('.calendar-date-range')).to_have_text('2024-01-02 — 2024-12-31')
                 labels=preview.locator('.heatmap-months span').evaluate_all('(nodes)=>nodes.map(node=>({x:node.offsetLeft,y:node.offsetTop}))')
                 assert len(labels)==12 and len({label['y'] for label in labels})==1,labels
@@ -132,10 +148,58 @@ def main():
                     preview.screenshot(path=str(target/f'calendar-{engine}-{"phone" if mobile else "desktop"}.png'))
                 assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
                 page.evaluate('previewPanel.cleanup()')
+                # Weekly totals are Monday-Sunday, including year transitions,
+                # outside-window days in the first week, and an unfinished week.
+                page.evaluate('''() => {
+                    const start=Date.UTC(2024,11,29,12);
+                    const daily=Array.from({length:12},(_,i)=>({
+                        date:new Date(start+i*86400000).toISOString().slice(0,10),readWords:(i+1)*100,
+                        activeMs:0,measuredWords:0,completedWords:0,completedArticles:0,wordsPerMinute:null}));
+                    window.weekFixture={daily,longestStreak:0,readingSources:[],sources:[],weekly:[
+                        {startDate:'2024-12-23',endDate:'2024-12-29',throughDate:'2024-12-29',readWords:900},
+                        {startDate:'2024-12-30',endDate:'2025-01-05',throughDate:'2025-01-05',readWords:3500},
+                        {startDate:'2025-01-06',endDate:'2025-01-12',throughDate:'2025-01-09',readWords:4200}]};
+                    window.weekPanel=readingAnalyticsPanel(weekFixture);
+                    document.querySelector('main').replaceChildren(weekPanel);
+                }''')
+                weekly=page.locator('.reading-calendar')
+                selector=weekly.get_by_role('combobox',name='选择阅读周')
+                expect(selector.locator('option')).to_have_count(3)
+                expect(selector).to_have_value('2025-01-06')
+                expect(weekly.locator('.calendar-week-total')).to_have_text('4,200 词')
+                expect(weekly.locator('.calendar-week-summary')).to_contain_text('本周累计至 2025-01-09')
+                expect(weekly.locator('.calendar-selected-week')).to_have_count(4)
+                weekly.locator('[data-date="2025-01-05"]').click()
+                expect(selector).to_have_value('2024-12-30')
+                expect(weekly.locator('.calendar-week-total')).to_have_text('3,500 词')
+                expect(weekly.locator('.calendar-selected-week')).to_have_count(7)
+                expect(weekly.locator('.calendar-week-summary')).to_contain_text('整周合计')
+                selector.select_option('2024-12-23')
+                expect(weekly.locator('.calendar-week-total')).to_have_text('900 词')
+                expect(weekly.locator('.calendar-selected-week')).to_have_count(1)
+                expect(weekly.locator('.reading-heatmap button').first).to_have_attribute('data-date','2024-12-29')
+                assert weekly.locator('.reading-heatmap button').first.evaluate('(cell)=>[...cell.parentElement.children].indexOf(cell)%7')==6
+                # Selector is fully operable by keyboard; returning focus to a
+                # day still updates its selected week without any network work.
+                selector.focus();page.keyboard.press('End');page.keyboard.press('Enter')
+                expect(selector).to_have_value('2025-01-06')
+                assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+                if folder:=os.environ.get('KANDU_TEST_ARTIFACTS'):
+                    weekly.screenshot(path=str(Path(folder)/f'calendar-weekly-{engine}-{"phone" if mobile else "desktop"}.png'))
+                page.evaluate('''() => {
+                    weekPanel.cleanup();delete weekFixture.weekly;
+                    window.weekPanel=readingAnalyticsPanel(weekFixture);
+                    document.querySelector('main').replaceChildren(weekPanel);
+                }''')
+                selector=page.get_by_role('combobox',name='选择阅读周')
+                selector.select_option('2024-12-23')
+                expect(page.locator('.calendar-week-total')).to_have_text('100 词')
+                expect(page.locator('.calendar-week-summary')).to_contain_text('仅含日历范围内记录')
+                page.evaluate('weekPanel.cleanup()')
                 context.close()
             browser.close()
         assert not errors, errors
-        print(f'DAILY VOLUME BROWSER PASS ({engine}): desktop/phone default unified curve, plugin/retry, calendar color, period/range, unchanged speed, old cache, no overflow/models')
+        print(f'DAILY VOLUME BROWSER PASS ({engine}): desktop/phone unified curve, plugin/retry, Monday-Sunday weeks, weekly totals/ranges/highlights, retained selection, year boundary, old cache, no overflow/models')
     finally:
         server.shutdown();server.server_close();thread.join(timeout=5)
         fixture.tearDown()

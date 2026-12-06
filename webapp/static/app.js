@@ -2413,12 +2413,15 @@ async function readingStatsPage(token) {
     const signature=JSON.stringify(analytics);
     if(signature!==analyticsSignature){
       const range=charts.querySelector('[aria-label="图表日期范围"]')?.value;
+      const selectedWeek=charts.querySelector('[aria-label="选择阅读周"]')?.value;
       const sourceSelect=charts.querySelector('[aria-label="阅读来源统计范围"]');
       const sourceMode=sourceSelect&&!sourceSelect.options[0].disabled?sourceSelect.value:null;
       const expanded=charts.querySelector('.reading-measurement-notes')?.open;
       chartPanel?.cleanup();chartPanel=readingAnalyticsPanel(analytics);
       charts.replaceChildren(chartPanel);analyticsSignature=signature;
       if(range){const select=charts.querySelector('[aria-label="图表日期范围"]');select.value=range;select.dispatchEvent(new Event('change'));}
+      if(selectedWeek){const select=charts.querySelector('[aria-label="选择阅读周"]');
+        if([...select.options].some(option=>option.value===selectedWeek)){select.value=selectedWeek;select.dispatchEvent(new Event('change'));}}
       if(sourceMode){const select=charts.querySelector('[aria-label="阅读来源统计范围"]');
         if(!select.querySelector(`option[value="${sourceMode}"]`).disabled){select.value=sourceMode;select.dispatchEvent(new Event('change'));}}
       if(expanded)charts.querySelector('.reading-measurement-notes').open=true;

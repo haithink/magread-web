@@ -113,6 +113,51 @@ class DailyVolumeTests(unittest.TestCase):
         self.assertEqual(report['readingVolume']['totalWords'], 664)
         self.assertEqual(report['totals']['measuredWords'], 100)
 
+    def test_weekly_monday_sunday_totals_include_first_window_week_and_untimed_sources(self):
+        today = datetime.now(timezone.utc).date()
+        monday = today-timedelta(days=today.weekday()+14)
+        def stamp(date):
+            return int(datetime.combine(date, datetime.min.time(), timezone.utc).timestamp()*1000)+12*3_600_000
+        self.interval(stamp(monday), 120)
+        self.interval(stamp(monday+timedelta(days=6)), 180)
+        self.complete(stamp(monday+timedelta(days=6)), 1000)
+        self.complete(stamp(monday+timedelta(days=6)), 1000)  # retry does not double count
+        self.complete(stamp(monday+timedelta(days=7)), 564, title='A plugin article next Monday', source='chrome:next-monday')
+        report, days = self.daily()
+        weeks = {week['startDate']:week for week in report['weekly']}
+        week = weeks[monday.isoformat()]
+        self.assertEqual(week['endDate'], (monday+timedelta(days=6)).isoformat())
+        self.assertEqual(week['readWords'], 1000)
+        self.assertEqual(weeks[(monday+timedelta(days=7)).isoformat()]['readWords'], 564)
+        self.assertEqual(sum(w['readWords'] for w in weeks.values()), sum(d['readWords'] for d in days.values()))
+        self.assertTrue(all(datetime.fromisoformat(w['startDate']).weekday()==0 and
+            datetime.fromisoformat(w['endDate']).weekday()==6 for w in weeks.values()))
+        # Start a short report on Wednesday: Monday's words remain in the full
+        # calendar week's total, even though they lie outside the daily window.
+        window_start = monday+timedelta(days=2)
+        short = reading_stats.summary(days=(today-window_start).days+1)['analytics']
+        short_days = {day['date']:day for day in short['daily']}
+        first = short['weekly'][0]
+        self.assertEqual(first['startDate'], monday.isoformat())
+        self.assertEqual(first['readWords'], 1000)
+        self.assertEqual(sum(d['readWords'] for d in short_days.values()), 1444)
+        self.assertEqual(short['weekly'][-1]['throughDate'], today.isoformat())
+
+    def test_weekly_local_midnight_crosses_sunday_to_monday_and_year_boundary(self):
+        # Dec 28, 2025 is Sunday. Read across midnight UTC; UTC+8 places the
+        # entire interval in the new Monday week, including a year boundary.
+        start = int(datetime(2025,12,28,23,59,50,tzinfo=timezone.utc).timestamp()*1000)
+        self.interval(start, 90, duration=30_000)
+        utc = reading_stats.summary(days=800)['analytics']
+        shifted = reading_stats.summary(days=800, timezone_offset=-480)['analytics']
+        uw = {w['startDate']:w for w in utc['weekly']}
+        sw = {w['startDate']:w for w in shifted['weekly']}
+        self.assertEqual(uw['2025-12-22']['readWords'], 30)
+        self.assertEqual(uw['2025-12-29']['readWords'], 60)
+        self.assertEqual(sw['2025-12-22']['readWords'], 0)
+        self.assertEqual(sw['2025-12-29']['readWords'], 90)
+        self.assertEqual(sw['2025-12-29']['endDate'], '2026-01-04')
+
 
 if __name__ == '__main__':
     unittest.main(defaultTest='DailyVolumeTests',verbosity=2)

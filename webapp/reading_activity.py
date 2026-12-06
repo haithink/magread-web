@@ -307,6 +307,17 @@ def report(articles, days=365, timezone_offset=0, publications=None):
         distribution[label]['articleCount'] += 1
         distribution[label]['words'] += article['wordCount']
     volume = volume_by_day(articles, tz)
+    # Calendar weeks include the days before the visible window's first day.
+    # Replay already provides all history, so the first week's total stays whole.
+    week_start = start - timedelta(days=start.weekday())
+    weekly = []
+    while week_start <= today:
+        week_end = week_start + timedelta(days=6)
+        weekly.append(dict(startDate=week_start.isoformat(), endDate=week_end.isoformat(),
+            throughDate=min(week_end, today).isoformat(),
+            readWords=sum(volume.get((week_start+timedelta(days=i)).isoformat(), 0)
+                for i in range(min(7, (today-week_start).days+1)))))
+        week_start += timedelta(days=7)
     active_dates.update(volume)
     for date, value in daily.items():
         value['readWords'] = volume.get(date, 0)
@@ -328,7 +339,7 @@ def report(articles, days=365, timezone_offset=0, publications=None):
         source['unfinishedArticleCount'] += 1
         source['words'] += value['words']
         source['unfinishedWords'] += value['words']
-    return dict(daily=list(daily.values()), totals=timing(total_words,total_ms),
+    return dict(daily=list(daily.values()), weekly=weekly, totals=timing(total_words,total_ms),
         readingVolume=dict(totalWords=completed_words + unfinished_words, completedWords=completed_words,
             unfinishedWords=unfinished_words, unfinishedArticleCount=len(unfinished)),
         activeDays=len(active_dates), currentStreak=current, longestStreak=longest,

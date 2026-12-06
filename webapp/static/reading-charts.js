@@ -102,7 +102,37 @@ function readingAnalyticsPanel(analytics) {
   const extra=node('div',{class:'reading-insights-grid'});
   const calendarDays=analytics.daily.slice(-365);
   const firstDay=new Date(calendarDays[0].date+'T12:00:00Z');
-  const leading=firstDay.getUTCDay(),weeks=Math.ceil((leading+calendarDays.length)/7);
+  const leading=(firstDay.getUTCDay()+6)%7,weeks=Math.ceil((leading+calendarDays.length)/7);
+  const shiftDate=(date,days)=>new Date(Date.parse(date+'T12:00:00Z')+days*86400000).toISOString().slice(0,10);
+  const weekStart=date=>shiftDate(date,-((new Date(date+'T12:00:00Z').getUTCDay()+6)%7));
+  const weekGroups=new Map();
+  for(const day of calendarDays){
+    const start=weekStart(day.date);
+    if(!weekGroups.has(start))weekGroups.set(start,{startDate:start,endDate:shiftDate(start,6),
+      throughDate:calendarDays.at(-1).date,readWords:0,partial:start<calendarDays[0].date});
+    weekGroups.get(start).readWords+=day[readingKey];
+  }
+  // Fresh snapshots include full Monday-Sunday totals even when the visible
+  // year begins midweek. Old offline snapshots remain usable and label the gap.
+  if(unified)for(const week of analytics.weekly||[]){
+    if(weekGroups.has(week.startDate))weekGroups.set(week.startDate,week);
+  }
+  const calendarWeeks=[...weekGroups.values()],lastDate=calendarDays.at(-1).date;
+  const weekSelect=node('select',{'aria-label':'选择阅读周'},...calendarWeeks.map(week=>
+    node('option',{value:week.startDate},`${week.startDate} — ${week.endDate} · ${fmt(week.readWords)} 词${week.partial?'（范围内）':''}`)));
+  const weekTotal=node('strong',{class:'calendar-week-total'});
+  const weekNote=node('span',{class:'count'});
+  const weeklySummary=node('div',{class:'calendar-week-summary','aria-live':'polite'},
+    node('span',{class:'calendar-week-label'},'每周阅读词数'),weekTotal,weekNote);
+  const weeklyControl=node('div',{class:'calendar-weekly'},node('label',{},'周一至周日',weekSelect),weeklySummary);
+  const showWeek=(start,{scroll=false}={})=>{
+    const week=weekGroups.get(start);if(!week)return;
+    weekSelect.value=start;weekTotal.textContent=fmt(week.readWords)+' 词';
+    weekNote.textContent=week.partial?'仅含日历范围内记录；联网更新可补齐整周':week.endDate>lastDate?'本周累计至 '+lastDate:'整周合计';
+    for(const cell of cells.querySelectorAll('button'))cell.classList.toggle('calendar-selected-week',cell.dataset.date>=start&&cell.dataset.date<=week.endDate);
+    if(scroll)cells.querySelector(`[data-date="${start<calendarDays[0].date?calendarDays[0].date:start}"]`)?.scrollIntoView({block:'nearest',inline:'nearest'});
+  };
+  weekSelect.addEventListener('change',()=>showWeek(weekSelect.value,{scroll:true}));
   const calendar=node('section',{class:'reading-chart-panel reading-calendar','aria-label':'阅读日历'});
   const calendarSummary=node('p',{class:'calendar-summary'},
     node('strong',{},fmt(calendarDays.reduce((sum,day)=>sum+day[readingKey],0))),` 词 · ${calendarDays.filter(day=>day[readingKey]>0||day.activeMs>0).length} 个阅读日`,
@@ -114,7 +144,7 @@ function readingAnalyticsPanel(analytics) {
   const graph=node('div',{class:'heatmap-graph'},months,cells);
   graph.style.setProperty('--heatmap-weeks',weeks);
   const scroller=node('div',{class:'heatmap-scroll',role:'region','aria-label':'全年阅读日历，可左右滑动'},graph);
-  const calendarDetail=node('p',{class:'reading-chart-detail','aria-live':'polite'},'点击日期方格查看阅读详情；颜色越深，阅读词数越多。');
+  const calendarDetail=node('p',{class:'reading-chart-detail','aria-live':'polite'},'点击日期方格查看当天及所在周的阅读词数；颜色越深，当天阅读词数越多。');
   const monthLabels=[];
   calendarDays.forEach((row,index)=>{
     if(index===0||row.date.slice(5,7)!==calendarDays[index-1].date.slice(5,7))
@@ -131,11 +161,13 @@ function readingAnalyticsPanel(analytics) {
   const dayButtons=[];
   for(const [index,row] of calendarDays.entries()) {
     const words=row[readingKey],minutes=row.activeMs/60000,level=words>=10000?4:words>=5000?3:words>=2000?2:words>0?1:0;
+    const start=weekStart(row.date);
     const text=`${row.date} · ${readingLabel} ${fmt(words)} 词 · ${minutes>0?Math.round(minutes)+' 分钟':'无计时记录'} · 计时阅读 ${fmt(row.measuredWords)} 词 · 读完 ${row.completedArticles} 篇`;
     const cell=node('button',{type:'button',class:'heatmap-cell heat-level-'+level,title:text,'aria-label':text,'data-date':row.date,
       tabindex:index===calendarDays.length-1?'0':'-1','aria-pressed':'false'});
-    const describe=()=>{
+    const describe=event=>{
       calendarDetail.textContent=text;
+      if(event.type!=='pointerenter')showWeek(start);
       for(const button of dayButtons){button.tabIndex=button===cell?0:-1;button.setAttribute('aria-pressed',String(button===cell));}
     };
     cell.addEventListener('keydown',event=>{
@@ -149,12 +181,13 @@ function readingAnalyticsPanel(analytics) {
     cell.addEventListener('focus',describe);cell.addEventListener('pointerenter',describe);cell.addEventListener('click',describe);cells.append(cell);
   }
   for(let i=leading+calendarDays.length;i<weeks*7;i++)cells.append(node('span',{class:'heatmap-padding','aria-hidden':'true'}));
-  const weekdays=node('div',{class:'heatmap-weekdays','aria-hidden':'true'},...['','一','','三','','五',''].map(day=>node('span',{},day?`周${day}`:'')));
+  const weekdays=node('div',{class:'heatmap-weekdays','aria-hidden':'true'},...['一','','三','','五','','日'].map(day=>node('span',{},day?`周${day}`:'')));
   calendar.append(node('div',{class:'heatmap-layout'},weekdays,scroller),
     node('div',{class:'calendar-footer'},node('span',{class:'calendar-date-range'},calendarDays[0].date+' — '+calendarDays.at(-1).date),
       node('span',{class:'calendar-scroll-hint'},'左右滑动查看全年'),
       node('div',{class:'heatmap-legend','aria-label':`${readingLabel}颜色：灰色为零，绿色由浅到深依次为不足 2,000、2,000 至 4,999、5,000 至 9,999、至少 10,000 词`},
-        '少',...[0,1,2,3,4].map(i=>node('span',{class:'heatmap-cell heat-level-'+i,'aria-hidden':'true'})),'多')),calendarDetail);
+        '少',...[0,1,2,3,4].map(i=>node('span',{class:'heatmap-cell heat-level-'+i,'aria-hidden':'true'})),'多')),weeklyControl,calendarDetail);
+  showWeek(calendarWeeks.at(-1).startDate);
   requestAnimationFrame(()=>{scroller.scrollLeft=scroller.scrollWidth-scroller.clientWidth;});
   const sourceMode=node('select',{'aria-label':'阅读来源统计范围'},
     node('option',{value:'all'},'全部阅读（含未完成）'),node('option',{value:'completed'},'仅已完成'));
