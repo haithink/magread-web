@@ -949,6 +949,10 @@ async function uploadSheet() {
 }
 
 const labels={unread:'未读',read:'已读',uninterested:'不感兴趣'};
+// Pasted text and mobile IMEs can produce full-width letters or invisible marks.
+const articleSearchText=value=>String(value??'').normalize('NFKC').replace(/[\u200B-\u200D\u2060\uFEFF]/g,'').toLowerCase();
+const articleSearchFields=a=>articleSearchText([a.titleEn,a.titleZh,a.summaryZh,
+  a.episodeNumber?'#'+a.episodeNumber:'',a.publishedAt,a.guest,...(a.tags||[])].filter(Boolean).join(' '));
 function issueRecentReading(articles,articleLink,isSeries) {
   const list=el('div',{class:'issue-recent-list',id:'issue-recent-list'});
   const count=el('span',{class:'count'});
@@ -991,7 +995,9 @@ async function digestPage(bookId,token) {
   const isSeries=data.sourceType==='podcast-series';
   const articleLink=a=>linkFor(a.bookId||bookId,a.articleIndex??a.index);
   const recent=issueRecentReading(data.articles,articleLink,isSeries);
-  const q=el('input',{class:'search',type:'search',placeholder:isSeries?'搜索期号、嘉宾、摘要、标签…':'搜索标题、摘要、标签…','aria-label':'搜索文章'});
+  const q=el('input',{class:'search',type:'search',placeholder:isSeries?'搜索期号、嘉宾、摘要、标签…':'搜索标题、摘要、标签…','aria-label':'搜索文章',autocapitalize:'none',spellcheck:false});
+  const searchStatus=el('p',{class:'muted',id:'issue-search-status',role:'status',hidden:true});
+  const searchTexts=new Map(data.articles.map(a=>[a.index,articleSearchFields(a)]));
   const topicKey='kandu-topic:'+bookId;
   let topic=sessionStorage.getItem(topicKey)||'';
   const topics=el('div',{class:'topic-filters',role:'group','aria-label':'主题标签'});
@@ -1019,6 +1025,7 @@ async function digestPage(bookId,token) {
           method:'POST',data:{tags:input.value.split(/[,，、;；\n]+/).map(s=>s.trim()).filter(Boolean)}});
         if(token!==state.route)return;
         a.tags=result.tags;await ReadingCache.put('/books/'+encodeURIComponent(bookId),data);$('.article-tags',cards.get(a.index)).replaceWith(tagRow(a));
+        searchTexts.set(a.index,articleSearchFields(a));
         if(sheet===state.sheet)closeSheet();render();toast('标签已保存');
       }catch(failure){error.textContent=failure.message;error.hidden=false;}finally{submit.disabled=false;}
     };
@@ -1075,11 +1082,15 @@ async function digestPage(bookId,token) {
     }
     issueCount.textContent=(duplicateCount?`共 ${data.articles.length} 篇 · ${showDuplicates.checked?'包含 '+duplicateCount+' 篇重复文章':'已隐藏 '+duplicateCount+' 篇重复文章'}`:`${data.articles.length} ${isSeries?'期节目':'篇文章'}`)+(topic?` · ${topic} ${articles.length} 篇`:'');
     for(const [k,b]of tabButtons){b.textContent=`${k==='all'?'全部':labels[k]} ${c[k]}`;b.classList.toggle('active',k===filter);}
-    const terms=q.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
-    const matches=articles.filter(a=>(filter==='all'||a.state===filter)&&terms.every(t=>(a.titleEn+' '+a.titleZh+' '+a.summaryZh+' '+(a.episodeNumber?'#'+a.episodeNumber:'')+' '+(a.publishedAt||'')+' '+(a.guest||'')+' '+(a.tags||[]).join(' ')).toLowerCase().includes(t)));
+    const terms=articleSearchText(q.value).trim().split(/\s+/).filter(Boolean);
+    const matches=articles.filter(a=>(filter==='all'||a.state===filter)&&terms.every(t=>searchTexts.get(a.index).includes(t)));
+    searchStatus.hidden=!terms.length;
+    searchStatus.textContent=`找到 ${matches.length} 篇 · ${filter==='all'?'全部':labels[filter]}${topic?' · '+topic:''} · 搜索标题、摘要、标签${isSeries?'、期号与嘉宾':''}（不含正文）`;
     grid.replaceChildren(...matches.map(a=>cards.get(a.index)));
     if(!matches.length)grid.append(!articles.length&&duplicateCount&&!showDuplicates.checked?
-      empty('本期文章均已在更早刊物出现','勾选“显示重复文章”可查看原目录，摘要和阅读记录仍保留。'):empty('没有匹配的文章'));
+      empty('本期文章均已在更早刊物出现','勾选“显示重复文章”可查看原目录，摘要和阅读记录仍保留。'):el('div',{},
+        empty('没有匹配的文章',terms.length?'搜索仅匹配当前筛选范围内的标题、摘要和标签，不包含正文。可切换“全部”或清除主题筛选后重试。':''),
+        ...(terms.length?[button('重新读取目录',()=>route({refresh:true}))]:[])));
   }
   q.oninput=render;showDuplicates.onchange=render;
   view.replaceChildren(el('a',{href:parentPublication?publicationLink(parentPublication):'#/library',class:'back'},parentPublication?'← '+parentPublication:'← 我的书库'),
@@ -1088,7 +1099,7 @@ async function digestPage(bookId,token) {
     ])),...(data.sourceUrl?[el('div',{class:'podcast-provenance'},el('a',{href:data.sourceUrl,target:'_blank',rel:'noopener noreferrer'},isSeries?'播客官网 ↗':data.transcriptType==='machine'?'官方节目 / 音频 ↗':'官方 Transcript ↗'),
       data.machineTranscripts||data.transcriptType==='machine'?el('span',{class:'count'},'机器转写 · 保留时间戳，可能存在听写错误，原文未经 LLM 改写。'):null,
       data.excerpted?el('span',{class:'count'},'摘要基于覆盖全文的分段摘录；正文为完整 Transcript。'):null)]:[]),
-    recent.section,el('div',{class:'filters'},q,duplicateCount?el('label',{class:'duplicate-toggle'},showDuplicates,`显示重复文章（${duplicateCount}）`):null),topics,tabs,grid);
+    recent.section,el('div',{class:'filters'},q,duplicateCount?el('label',{class:'duplicate-toggle'},showDuplicates,`显示重复文章（${duplicateCount}）`):null),topics,tabs,searchStatus,grid);
   render();
 }
 
