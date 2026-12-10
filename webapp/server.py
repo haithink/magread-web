@@ -32,6 +32,7 @@ from webapp import word_meaning
 from webapp import article_duplicates
 from webapp import article_tags
 from webapp import article_ratings
+from webapp import analysis_history
 from webapp import podcasts
 from webapp import podcast_covers
 from webapp import podcast_library
@@ -956,6 +957,20 @@ def create_app(allowed_hosts=(), secure_cookie=False, https_hosts=(), cloudflare
                 return dict(failed=value.get('failedPhraseChunks' if phrases else 'failedChunks', 0))
         return accepted(jobs.submit(('vocab', book_id, index, settings['vocabLevel'], phrases, para), work, model=cfg))
 
+    @app.get('/api/books/<book_id>/articles/<int:index>/analysis-history')
+    def sentence_history(book_id, index):
+        meta, art = article(book_id, index)
+        analysis_history.recover(meta, art, config.load_settings().get('llms', []))
+        return jsonify(records=analysis_history.listing(meta, art))
+
+    @app.get('/api/books/<book_id>/articles/<int:index>/analysis-history/<record_id>')
+    def sentence_history_detail(book_id, index, record_id):
+        meta, art = article(book_id, index)
+        value = analysis_history.detail(meta, art, record_id)
+        if value is None:
+            abort(404, '找不到这条句子讲解记录')
+        return jsonify(value)
+
     @app.post('/api/books/<book_id>/articles/<int:index>/analyze')
     def analyze(book_id, index):
         meta, art = article(book_id, index)
@@ -977,11 +992,14 @@ def create_app(allowed_hosts=(), secure_cookie=False, https_hosts=(), cloudflare
             # A sentence must not wait on the book's long vocabulary/digest lock.
             with analysis_locks[int(identity[:8], 16) % len(analysis_locks)]:
                 control.check()
-                return gen.analyze(meta, art, sentence, '', '', cfg,
+                analysis_history.preserve_cache(meta, art, context, cfg)
+                result = gen.analyze(meta, art, sentence, '', '', cfg,
                     context=context, force=force, deep=deep, cache_identity=identity, control=control,
                     on_partial=lambda value: update(partial=value), on_progress=lambda p: update(
                         status=(f'正在接收讲解 · {p["chars"]} 字' if p['chars'] else
                                 ('等待深度复核' if deep else '等待模型响应')) + f' · {p["elapsedMs"] / 1000:.0f} 秒'))
+                analysis_history.save(meta, art, context, result, cfg)
+                return result
         return accepted(jobs.submit(('analysis', book_id, index, identity, force, deep), work, model=cfg))
 
     @app.get('/api/books/<book_id>/articles/<int:index>/discussion')

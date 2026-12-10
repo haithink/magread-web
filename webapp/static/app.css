@@ -195,3 +195,11 @@ body:has(#sheet-wait:not([hidden])) #jobbar{display:none}
 .publication-card a:focus-visible{outline:2px solid var(--green);outline-offset:4px;border-radius:5px}
 .issue-shelf{margin-top:22px}.issue-shelf>.empty{grid-column:1/-1}
 @media(max-width:600px){.publication-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:24px 16px}.publication-card .cover-link{height:210px}.publication-open{min-height:44px}.publication-card h3{font-size:14px}}
+.analysis-history-tools{display:flex;gap:10px;flex-wrap:wrap;margin:18px 0 8px}.analysis-history-tools input{flex:1;min-width:180px}.analysis-history-tools select{max-width:100%}
+.analysis-history-count{font-size:12px}.analysis-history-item{border:1px solid var(--line);border-radius:12px;margin:12px 0;background:var(--paper)}
+.analysis-history-item>summary{padding:16px;cursor:pointer;overflow-wrap:anywhere}.analysis-history-sentence{font:17px/1.7 var(--serif)}
+.analysis-history-item>summary small{display:block;color:var(--muted);font:12px/1.8 var(--sans);margin-top:6px}
+.analysis-history-body{padding:0 16px 16px}.analysis-history-versions{display:flex;flex-wrap:wrap;gap:8px}
+.analysis-history-versions button{font-size:12px;white-space:normal;text-align:left}.analysis-history-versions button[aria-pressed=true]{background:var(--green);color:white;border-color:var(--green)}
+.analysis-history-meta{font-size:12px;overflow-wrap:anywhere}.analysis-history-body>a{display:inline-flex;align-items:center;min-height:44px;font-size:13px}
+@media(max-width:600px){.analysis-history-item>summary{padding:14px}.analysis-history-body{padding:0 14px 14px}.analysis-history-versions button{min-height:44px}.analysis-history-tools select{min-height:44px}}

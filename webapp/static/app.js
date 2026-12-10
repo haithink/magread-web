@@ -1832,6 +1832,7 @@ async function readerPage(bookId,index,token,startParagraph=null) {
         if(state.reader===reader)rateArticle();}finally{reader.markingRead=false;readingClockTick(reader);target.disabled=false;}
     })},data.state==='read'?'已读 ✓':'标记已读'),
     ratingButton,
+    button('句子讲解记录',action(()=>analysisHistorySheet(reader))),
     button('查找',()=>{findRow.hidden=!findRow.hidden;if(!findRow.hidden){tools.classList.remove('options-open');more.setAttribute('aria-expanded','false');find.focus();}}),highlightToggle,pointToggle,
     el('span',{class:'grow'}),button('A−',()=>resizeReader(reader,-1)),button('A+',()=>resizeReader(reader,1)),
     el('a',{href:`/api/books/${encodeURIComponent(bookId)}/file`,target:'_blank',rel:'noopener'},data.ext==='pdf'?'原版 PDF ↗':'下载 EPUB ↗')),
@@ -2105,6 +2106,72 @@ function contextMeaningNode(meaning,compact=false) {
     !compact&&meaning.sentence?el('p',{class:'quote'},meaning.sentence):null,
     !compact&&meaning.translation?el('p',{class:'context-translation'},meaning.translation):null);
 }
+async function analysisHistorySheet(reader) {
+  const owner=state.cacheIdentity;
+  const output=el('div',{class:'analysis-history'},el('p',{class:'muted',role:'status'},'正在读取讲解记录…'));
+  const sheet=showSheet('本篇句子讲解记录',output);
+  const active=()=>sheet===state.sheet&&state.reader===reader;
+  async function read(suffix='',immutable=false) {
+    const path=baseFor(reader)+'/analysis-history'+suffix;
+    const key='analysis-history:'+JSON.stringify([baseFor(reader),reader.contentVersion,suffix]);
+    const cached=await ReadingCache.get(key);
+    if(cached&&(immutable||navigator.onLine===false))return {value:cached.value,offline:!immutable};
+    try {
+      const value=await api(path);
+      if(state.csrf&&owner===state.cacheIdentity)
+        Promise.resolve().then(()=>ReadingCache.put(key,value,{group:baseFor(reader)})).catch(()=>{});
+      return {value};
+    }catch(error){if(cached)return {value:cached.value,offline:true};throw error;}
+  }
+  async function load() {
+    try {
+      const response=await read();if(!active())return;
+      const rows=response.value.records||[],groups=new Map();
+      for(const row of rows){const key=JSON.stringify([row.paragraph,row.start,row.sentence]);
+        if(!groups.has(key))groups.set(key,[]);groups.get(key).push(row);}
+      const search=el('input',{type:'search',placeholder:'查找解析过的句子…','aria-label':'搜索句子讲解记录'});
+      const filter=el('select',{'aria-label':'筛选讲解记录'},el('option',{value:'all'},'全部讲解'),el('option',{value:'deep'},'含深度复核'));
+      const count=el('p',{class:'muted analysis-history-count',role:'status'}),list=el('div',{class:'analysis-history-list'});
+      output.replaceChildren(el('p',{class:'muted'},'按句子保存普通讲解和深度复核的成功结果，查看记录不会调用 AI。'),
+        ...(response.offline?[el('p',{class:'muted'},'当前显示本机已缓存的记录，联网后重新打开可获取最新记录。')]:[]),
+        el('div',{class:'analysis-history-tools'},search,filter),count,list);
+      function render() {
+        const query=search.value.trim().toLowerCase();let shown=0;
+        list.replaceChildren();
+        for(const versions of groups.values()) {
+          const latest=versions[0];
+          if(query&&!latest.sentence.toLowerCase().includes(query)||filter.value==='deep'&&!versions.some(row=>row.mode==='deep'))continue;
+          shown++;
+          const details=el('details',{class:'analysis-history-item'});
+          const summary=el('summary',{},el('span',{class:'analysis-history-sentence'},latest.sentence),
+            el('small',{},`第 ${latest.paragraph+1} 段 · ${versions.length} 个结果${versions.some(row=>row.mode==='deep')?' · 含深度复核':''}`));
+          const body=el('div',{class:'analysis-history-body'}),result=el('div'),info=el('p',{class:'muted analysis-history-meta'});
+          const choices=el('div',{class:'analysis-history-versions',role:'group','aria-label':'选择讲解版本'});
+          let selected=null,loaded=false;
+          async function select(row) {
+            selected=row.id;loaded=true;
+            for(const child of choices.children)child.setAttribute('aria-pressed',String(child.dataset.id===selected));
+            result.replaceChildren(el('p',{class:'muted',role:'status'},'正在读取已保存的结果…'));
+            info.textContent=[row.model?.name,row.model?.model,row.imported?'从旧缓存补入':''].filter(Boolean).join(' · ');
+            try {
+              const {value}=await read('/'+encodeURIComponent(row.id),true);
+              if(active()&&selected===row.id)renderAnalysis(result,value.result,null,{bookId:reader.bookId,index:reader.index,paragraph:row.paragraph});
+            }catch(error){if(active()&&selected===row.id)result.replaceChildren(el('p',{class:'error'},error.message),button('重试',()=>select(row)));}
+          }
+          for(const row of versions){const choice=button((row.mode==='deep'?'深度复核':'普通讲解')+' · '+new Date(row.createdAt).toLocaleString(),()=>select(row));
+            choice.dataset.id=row.id;choice.setAttribute('aria-pressed','false');choices.append(choice);}
+          body.append(choices,info,el('a',{href:linkFor(reader.bookId,reader.index,latest.paragraph),onclick:()=>closeSheet()},`查看原文第 ${latest.paragraph+1} 段 ↗`),result);
+          details.append(summary,body);details.addEventListener('toggle',()=>{if(details.open&&!loaded)select(latest);});list.append(details);
+        }
+        count.textContent=`共 ${groups.size} 个句子 · ${rows.length} 个结果${shown!==groups.size?` · 显示 ${shown} 个句子`:''}`;
+        if(!shown)list.append(el('p',{class:'empty'},rows.length?'没有符合条件的句子。':'本篇还没有已保存的句子讲解。双击正文中的句子完成讲解后，可在这里回看。'));
+      }
+      search.addEventListener('input',render);filter.addEventListener('change',render);render();
+    }catch(error){if(active())output.replaceChildren(el('p',{class:'error'},error.message),button('重试',()=>load()));}
+  }
+  await load();
+}
+
 async function analyzeSelection(reader) {
   const cacheOwner=state.cacheIdentity;
   const chosen={...state.selection};if(!chosen.quote)return;

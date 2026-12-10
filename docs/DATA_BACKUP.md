@@ -10,7 +10,7 @@
 | --- | --- |
 | `reading_history/`、`reading-activity.sqlite3`、`reading-stats.json` | 全部保留：位置、耗时、词数采样、每日活动、已读清单、去重统计的原始记录 |
 | `article_states/`、`article_tags/`、`article_ratings/` | 全部保留：已读 / 未读 / 不感兴趣、主题标签、个人五星评分 |
-| `cache/` | 全部保留：解析正文、文章索引、摘要、生词表、句子讲解及旧解析迁移记录；不能将整个目录当作可删缓存 |
+| `cache/` | 全部保留：解析正文、文章索引、摘要、生词表、句子讲解、`sentence_history_<文章序号>.json` 中的普通讲解及深度复核历史、旧解析迁移记录；不能将整个目录当作可删缓存 |
 | `wordbook.sqlite3`、`vocab/`、`discussions/` | 全部保留：个人生词、来源、笔记及文章讨论 |
 | `books.json`、`books/`、`covers/`、`podcasts/` | 全部保留：稳定的刊物和文章标识、目录内书籍、播客文字稿、转写结果、导入状态及封面 |
 | 配置、访问控制、同步授权、限流和额度数据库等其余数据 | 全部保留，不丢弃原有配置；其中包含敏感凭据 |
